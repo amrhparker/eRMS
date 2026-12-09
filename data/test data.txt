@@ -1,0 +1,5 @@
+No,Tahun,Keterangan Risiko,Pemilik Risiko,PTJ,Tarikh Daftar,Tarikh Kemaskini,Kebarangkalian (P6),Impak:Manusia (P1),Impak:Reputasi (P2),Impak: Kewangan (P3),Impak: Operasi (P4),Impak: Objektif (P5),Purata,Indeks Risiko,Tahap Risiko,Kawalan Sedia Ada,Cadangan Kawalan Tambahan,Status,Kategori,Penanda,Klassifikasi
+1,2025,TEST IMPORT 1,TEST OWNER,TEST PTJ,2025-12-31,,3,2,2,2,2,2,2,6,SEDERHANA,Pemantauan sistem,Audit sistem,Menunggu Tindakan PTJ,Operasi,Baharu,Unit
+2,2025,TEST IMPORT 2,TEST OWNER,TEST PTJ,2025-12-31,,3,2,2,2,2,2,2,6,SEDERHANA,Pemantauan sistem,"Audit sistem
+Semakan prosedur",Menunggu Tindakan PTJ,Operasi,Baharu,Unit
+3,2025,TEST IMPORT 3,TEST OWNER,TEST PTJ,2025-12-31,,3,2,2,2,2,2,2,6,SEDERHANA,Pemantauan sistem,,Menunggu Tindakan PTJ,Operasi,Baharu,Unit

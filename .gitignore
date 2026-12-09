@@ -1,0 +1,25 @@
+# Environment and credentials
+.env
+.env.*
+!.env.example
+
+# Database exports
+*.sql
+*.sql.gz
+
+# Backups and archives
+/backups/
+*.zip
+*.rar
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Operating system files
+Thumbs.db
+.DS_Store
+
+# IDE settings
+.vscode/
+.idea/
