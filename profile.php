@@ -104,9 +104,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 }
 
-// ---------------------------------------------------------------
 // Load user data
-// ---------------------------------------------------------------
 $stmt = $conn->prepare("
     SELECT u.user_id, u.name, u.email, u.role, u.status, u.created_at, u.ptj_id, p.ptj_name
     FROM user u
@@ -127,29 +125,71 @@ if (!$user) {
 
 $previousLogin = $_SESSION['previous_login'] ?? null;
 
-// ---------------------------------------------------------------
 // Role-specific activity data
-// ---------------------------------------------------------------
 $role = $user['role'];
 $ptjId = (int)($user['ptj_id'] ?? 0);
+// Load the names of all authorized PTJ assignments.
+$assignedPtjNames = [];
 
-// COORDINATOR: their registered risks
+if (!empty($user['ptj_name'])) {
+    $assignedPtjNames[$ptjId] = $user['ptj_name'];
+}
+
+if (is_risk_owner() || is_ptj_coordinator()) {
+    $assignedIds = assigned_ptj_ids();
+    if (!empty($assignedIds)) {
+        $ptjList = implode(
+            ',',
+            array_map('intval', $assignedIds)
+        );
+        $result = $conn->query("
+            SELECT ptj_id, ptj_name
+            FROM ptj
+            WHERE ptj_id IN ({$ptjList})
+            ORDER BY ptj_name ASC
+        ");
+        while ($row = $result->fetch_assoc()) {
+            $assignedPtjNames[(int)$row['ptj_id']] =
+                $row['ptj_name'];
+        }
+        $result->free();
+    }
+}
+
+// PROGRAM DIRECTOR / PTJ COORDINATOR:
+// Personally registered risks within authorized visibility.
 $myRiskCount = 0;
 $recentRisks = [];
-if ($role === 'ptj_coordinator') {
-    $stmt = $conn->prepare("SELECT COUNT(*) AS total FROM risk_register WHERE created_by = ?");
+
+if (is_program_director() || is_ptj_coordinator()) {
+    $visibility = risk_visibility_sql('r');
+
+    $stmt = $conn->prepare("
+        SELECT COUNT(*) AS total
+        FROM risk_register r
+        WHERE r.created_by = ?
+          AND {$visibility}
+    ");
+
     $stmt->bind_param('i', $userId);
     $stmt->execute();
     $myRiskCount = (int)$stmt->get_result()->fetch_assoc()['total'];
     $stmt->close();
 
     $stmt = $conn->prepare("
-        SELECT risk_id, risk_number, peristiwa, risk_level, risk_status
-        FROM risk_register
-        WHERE created_by = ?
-        ORDER BY risk_id DESC
+        SELECT
+            r.risk_id,
+            r.risk_number,
+            r.peristiwa,
+            r.risk_level,
+            r.risk_status
+        FROM risk_register r
+        WHERE r.created_by = ?
+          AND {$visibility}
+        ORDER BY r.risk_id DESC
         LIMIT 5
     ");
+
     $stmt->bind_param('i', $userId);
     $stmt->execute();
     $recentRisks = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
@@ -163,27 +203,41 @@ $rejectedCount   = 0;
 $sentBackCount   = 0;
 $recentReviews   = [];
 if ($role === 'risk_owner') {
-    // Count pending risks in their PTJ
-    $stmt = $conn->prepare("
-        SELECT COUNT(*) AS total
-        FROM risk_register
-        WHERE ptj_id = ? AND risk_owner_id = ? AND risk_status = 'Perancangan Tindakan'
-    ");
-    $ownerId = (int)($_SESSION['owner_id'] ?? 0);
-    $stmt->bind_param('ii', $ptjId, $ownerId);
-    $stmt->execute();
-    $pendingCount = (int)$stmt->get_result()->fetch_assoc()['total'];
-    $stmt->close();
-
-    // Their review actions
-    $stmt = $conn->prepare("
+    // Count pending risks across authorized Risk Owner assignments.
+    $visibility = risk_visibility_sql('r');
+    $result = $conn->query("
         SELECT
-            SUM(u.new_status = 'Diterima')     AS diterima,
-            SUM(u.new_status = 'Ditolak')      AS ditolak,
-            SUM(u.new_status = 'Baiki Semula') AS baiki_semula
-        FROM risk_update u
-        WHERE u.updated_by = ?
-          AND u.new_status IN ('Diterima', 'Ditolak', 'Baiki Semula')
+            r.risk_id,
+            r.ptj_id,
+            r.risk_owner_id
+        FROM risk_register r
+        WHERE {$visibility}
+        AND r.risk_status = 'Perancangan Tindakan'
+    ");
+    $pendingCount = 0;
+    while ($risk = $result->fetch_assoc()) {
+        if (is_assigned_risk_owner($risk)) {
+            $pendingCount++;
+        }
+    }
+    $result->free();
+
+    /// Their review actions within currently authorized PTJs.
+    $stmt = $conn->prepare("
+    SELECT
+        SUM(u.new_status = 'Diterima')     AS diterima,
+        SUM(u.new_status = 'Ditolak')      AS ditolak,
+        SUM(u.new_status = 'Baiki Semula') AS baiki_semula
+    FROM risk_update u
+    JOIN risk_register r
+        ON r.risk_id = u.risk_id
+    WHERE u.updated_by = ?
+    AND {$visibility}
+    AND u.new_status IN (
+        'Diterima',
+        'Ditolak',
+        'Baiki Semula'
+    )
     ");
     $stmt->bind_param('i', $userId);
     $stmt->execute();
@@ -193,16 +247,22 @@ if ($role === 'risk_owner') {
     $rejectedCount = (int)($counts['ditolak'] ?? 0);
     $sentBackCount = (int)($counts['baiki_semula'] ?? 0);
 
-    // Recent reviews
+    // Recent reviews within currently authorized PTJs.
     $stmt = $conn->prepare("
-        SELECT u.update_date, u.new_status, u.remarks,
-               r.risk_id, r.risk_number, r.peristiwa
-        FROM risk_update u
-        JOIN risk_register r ON r.risk_id = u.risk_id
-        WHERE u.updated_by = ?
-          AND u.new_status IN ('Diterima', 'Ditolak', 'Baiki Semula')
-        ORDER BY u.update_date DESC, u.update_id DESC
-        LIMIT 5
+    SELECT u.update_date, u.new_status, u.remarks,
+        r.risk_id, r.risk_number, r.peristiwa
+    FROM risk_update u
+    JOIN risk_register r
+        ON r.risk_id = u.risk_id
+    WHERE u.updated_by = ?
+    AND {$visibility}
+    AND u.new_status IN (
+        'Diterima',
+        'Ditolak',
+        'Baiki Semula'
+    )
+    ORDER BY u.update_date DESC, u.update_id DESC
+    LIMIT 5
     ");
     $stmt->bind_param('i', $userId);
     $stmt->execute();
@@ -262,8 +322,9 @@ function roleLabel($role) {
         'risk_owner'            => 'Pemilik Risiko',
         'project_coordinator'   => 'Project Coordinator',
         'pengarah_pusat_risiko'  => 'Pengarah Pusat Risiko',
+        'program_director'      => 'Pengarah Program',
     ][$role] ?? ucfirst((string)$role);
-} 
+}
 
 function userInitials($name) {
     $parts = preg_split('/\s+/', trim((string)$name), -1, PREG_SPLIT_NO_EMPTY);
@@ -319,10 +380,31 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
             <div class="card p-3 mb-3 profile-card">
                 <h6 class="fw-bold mb-3">Maklumat Akaun</h6>
                 <div class="info-grid">
-                    <div class="info-item info-wide">
-                        <div class="info-label">PTJ</div>
-                        <div class="info-value"><?php echo displayOrDash($user['ptj_name'] ?? 'Belum ditetapkan'); ?></div>
-                    </div>
+                <div class="info-item info-wide">
+                <div class="info-label">PTJ</div>
+                <div class="info-value">
+                    <?php if (empty($assignedPtjNames)): ?>
+                        Belum ditetapkan
+                    <?php else: ?>
+                        <?php foreach ($assignedPtjNames as $id => $name): ?>
+                            <div class="mb-1">
+                                <?php echo displayOrDash($name); ?>
+                                <?php if (count($assignedPtjNames) > 1): ?>
+                                    <?php if ((int)$id === $ptjId): ?>
+                                        <span class="badge bg-primary">
+                                            Utama
+                                        </span>
+                                    <?php else: ?>
+                                        <span class="badge bg-secondary">
+                                            Tambahan
+                                        </span>
+                                    <?php endif; ?>
+                                <?php endif; ?>
+                            </div>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </div>
+            </div>
                     <div class="info-item">
                         <div class="info-label">Akaun Dicipta</div>
                         <div class="info-value"><?php echo $user['created_at'] ? date('d/m/Y H:i', strtotime($user['created_at'])) : '-'; ?></div>
@@ -334,8 +416,8 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
                 </div>
             </div>
 
-            <?php if ($role === 'ptj_coordinator'): ?>
-                <!-- ================= COORDINATOR CARD ================= -->
+            <?php if (is_program_director() || is_ptj_coordinator()): ?>
+                <!-- REGISTRATION ACTIVITY CARD -->
                 <div class="card p-3 profile-card">
                     <h6 class="fw-bold mb-3">Aktiviti</h6>
                     <div class="stat-grid mb-3">
@@ -362,7 +444,7 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
                 </div>
 
             <?php elseif ($role === 'risk_owner'): ?>
-                <!-- ================= RISK OWNER CARD ================= -->
+                <!-- RISK OWNER CARD -->
                 <div class="card p-3 profile-card">
                     <h6 class="fw-bold mb-3">Aktiviti Semakan</h6>
 
@@ -408,7 +490,7 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
                     <a href="modules/RiskReview.php" class="btn btn-sm btn-outline-primary w-100">Lihat Senarai Semakan</a>
                 </div>
             <?php elseif (is_admin()): ?>
-                <!-- ================= ADMIN CARD ================= -->
+                <!-- ADMIN CARD -->
                 <div class="card p-3 profile-card">
                     <h6 class="fw-bold mb-3">Ringkasan Sistem</h6>
 

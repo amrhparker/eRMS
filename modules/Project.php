@@ -2,34 +2,47 @@
 require_once '../config/database.php';
 include '../includes/header.php';
 
-// Fetch registered projects/risks list.
-// System-wide reviewers see all PTJs; other roles see their own PTJ.
-$globalView = is_admin() || is_project_coordinator() || is_pengarah_pusat_risiko();
-if ($globalView) {
-    $result = $conn->query("
-        SELECT r.ptj_id, r.risk_owner_id, r.risk_id, r.risk_number, r.peristiwa, r.root_cause, r.impact_description, o.owner_name, p.ptj_name,
-               r.risk_index, r.risk_level, r.risk_status, r.update_date, r.registration_date
-        FROM risk_register r
-        LEFT JOIN risk_owner o ON r.risk_owner_id = o.owner_id
-        LEFT JOIN ptj p ON r.ptj_id = p.ptj_id
-        ORDER BY CAST(r.risk_number AS UNSIGNED) ASC, r.update_date DESC
-    ");
-} else {
-    $stmt = $conn->prepare("
-        SELECT r.ptj_id, r.risk_owner_id, r.risk_id, r.risk_number, r.peristiwa, r.root_cause, r.impact_description, o.owner_name, p.ptj_name,
-               r.risk_index, r.risk_level, r.risk_status, r.update_date, r.registration_date
-        FROM risk_register r
-        LEFT JOIN risk_owner o ON r.risk_owner_id = o.owner_id
-        LEFT JOIN ptj p ON r.ptj_id = p.ptj_id
-        WHERE r.ptj_id = ?
-        ORDER BY CAST(r.risk_number AS UNSIGNED) ASC, r.update_date DESC
-    ");
-    $stmt->bind_param('i', $_SESSION['ptj_id']);
-    $stmt->execute();
-    $result = $stmt->get_result();
-    $stmt->close();
-}
-$rows = array_values(array_filter($result->fetch_all(MYSQLI_ASSOC), 'can_view_risk'));
+// Fetch risks according to the current user's visibility.
+$globalView = is_admin()
+    || is_project_coordinator()
+    || is_pengarah_pusat_risiko();
+
+$visibility = risk_visibility_sql('r');
+
+$result = $conn->query("
+    SELECT
+        r.ptj_id,
+        r.risk_owner_id,
+        r.created_by,
+        r.risk_id,
+        r.risk_number,
+        r.peristiwa,
+        r.root_cause,
+        r.impact_description,
+        o.owner_name,
+        p.ptj_name,
+        r.risk_index,
+        r.risk_level,
+        r.risk_status,
+        r.update_date,
+        r.registration_date
+    FROM risk_register r
+    LEFT JOIN risk_owner o
+        ON r.risk_owner_id = o.owner_id
+    LEFT JOIN ptj p
+        ON r.ptj_id = p.ptj_id
+    WHERE {$visibility}
+    ORDER BY
+        CAST(r.risk_number AS UNSIGNED) ASC,
+        r.update_date DESC
+");
+
+$rows = array_values(
+    array_filter(
+        $result->fetch_all(MYSQLI_ASSOC),
+        'can_view_risk'
+    )
+);
 
 function displayOrDash($value) {
     return ($value === null || $value === '') ? '-' : htmlspecialchars($value);

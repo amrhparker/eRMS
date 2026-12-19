@@ -2,23 +2,49 @@
 require_once 'config/database.php';
 include 'includes/header.php';
 
-// ─────────────────────────────────────────────
-// Summary cards — use active_risks (excludes Ditolak)
-// ─────────────────────────────────────────────
-$totalRisks = $conn->query("SELECT COUNT(*) AS total FROM active_risks")->fetch_assoc()['total'] ?? 0;
-$avgScore = $conn->query("SELECT AVG(max_impact) AS avg_score FROM active_risks")->fetch_assoc()['avg_score'] ?? null;
-// Telah Dinilai includes all stages after owner acceptance.
-$assessedRisks = $conn->query("SELECT COUNT(*) AS total FROM active_risks WHERE risk_status IN ('Diterima','Menunggu Pengesahan Pengarah','Disahkan')")->fetch_assoc()['total'] ?? 0;
-$highRisk = $conn->query("SELECT COUNT(*) AS total FROM active_risks WHERE risk_level IN ('TINGGI','EKSTREM')")->fetch_assoc()['total'] ?? 0;
+// Apply the current user's risk visibility.
+$visibility = risk_visibility_sql();
 
-// ─────────────────────────────────────────────
+// Summary cards — use active_risks (excludes Ditolak).
+
+$totalRisks = $conn->query("
+    SELECT COUNT(*) AS total
+    FROM active_risks
+    WHERE {$visibility}
+")->fetch_assoc()['total'] ?? 0;
+
+$avgScore = $conn->query("
+    SELECT AVG(max_impact) AS avg_score
+    FROM active_risks
+    WHERE {$visibility}
+")->fetch_assoc()['avg_score'] ?? null;
+
+// Telah Dinilai includes all stages after owner acceptance.
+$assessedRisks = $conn->query("
+    SELECT COUNT(*) AS total
+    FROM active_risks
+    WHERE {$visibility}
+      AND risk_status IN (
+          'Diterima',
+          'Menunggu Pengesahan Pengarah',
+          'Disahkan'
+      )
+")->fetch_assoc()['total'] ?? 0;
+
+$highRisk = $conn->query("
+    SELECT COUNT(*) AS total
+    FROM active_risks
+    WHERE {$visibility}
+      AND risk_level IN ('TINGGI', 'EKSTREM')
+")->fetch_assoc()['total'] ?? 0;
+
 // Risk level distribution
-// ─────────────────────────────────────────────
-$levelResult = $conn->query(
-                                                "SELECT risk_level, COUNT(*) AS total 
-                                                FROM active_risks 
-                                                GROUP BY risk_level"
-                                                );
+$levelResult = $conn->query("
+    SELECT risk_level, COUNT(*) AS total
+    FROM active_risks
+    WHERE {$visibility}
+    GROUP BY risk_level
+");
 $colorMap = [
     'RENDAH'    => '#198754',
     'SEDERHANA' => '#ffc107',
@@ -42,9 +68,7 @@ foreach ($orderedLevels as $levelName) {
     $levelColors[] = $colorMap[$levelName];
 }
 
-// ─────────────────────────────────────────────
 // Status distribution — matches the new ENUM
-// ─────────────────────────────────────────────
 $statusOrder = ['Perancangan Tindakan', 'Diterima', 'Menunggu Pengesahan Pengarah', 'Disahkan', 'Baiki Semula', 'Ditolak'];
 
 $statusColorMap = [
@@ -56,7 +80,12 @@ $statusColorMap = [
     'Ditolak'               => '#dc3545', // red    - rejected
 ];
 
-$statusResult = $conn->query("SELECT risk_status, COUNT(*) AS total FROM risk_register GROUP BY risk_status");
+$statusResult = $conn->query("
+    SELECT risk_status, COUNT(*) AS total
+    FROM risk_register
+    WHERE {$visibility}
+    GROUP BY risk_status
+");
 $statusLookup = [];
 while ($row = $statusResult->fetch_assoc()) {
     $statusLookup[trim($row['risk_status'] ?? '')] = (int)$row['total'];
@@ -71,22 +100,22 @@ foreach ($statusOrder as $statusName) {
     $statusColors[] = $statusColorMap[$statusName];
 }
 
-// ─────────────────────────────────────────────
 // Heatmap: risk level × custom quarter
 // Q1 = Jan-Apr, Q2 = May-Aug, Q3 = Sep-Dec
 // Uses registration_date (universally populated)
-// ─────────────────────────────────────────────
 $heatmapResult = $conn->query("
-    SELECT
-        risk_level,
+    SELECT risk_level,
         CASE
-            WHEN MONTH(registration_date) BETWEEN 1 AND 4 THEN 1
-            WHEN MONTH(registration_date) BETWEEN 5 AND 8 THEN 2
+            WHEN MONTH(registration_date)
+                BETWEEN 1 AND 4 THEN 1
+            WHEN MONTH(registration_date)
+                BETWEEN 5 AND 8 THEN 2
             ELSE 3
         END AS quarter,
         COUNT(*) AS total
     FROM active_risks
     WHERE registration_date IS NOT NULL
+      AND {$visibility}
     GROUP BY risk_level, quarter
 ");
 

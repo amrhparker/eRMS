@@ -29,11 +29,29 @@ function is_pengarah_pusat_risiko(): bool
     return (($_SESSION['role'] ?? '') === 'pengarah_pusat_risiko');
 }
 
+// Check if current user is a Program Director.
+function is_program_director(): bool
+{
+    return (($_SESSION['role'] ?? '') === 'program_director');
+}
+
+// Check whether the current Program Director registered the risk.
+function is_own_registered_risk(array $row): bool
+{
+    $userId = (int)($_SESSION['user_id'] ?? 0);
+
+    return is_program_director()
+        && $userId > 0
+        && $userId === (int)($row['created_by'] ?? 0)
+        && user_in_ptj((int)($row['ptj_id'] ?? 0));
+}
+
 // Risk page access is separate from permission to approve a risk.
 function can_access_risk_pages(): bool
 {
-    return is_admin() || is_ptj_coordinator() || is_risk_owner()
-        || is_project_coordinator() || is_pengarah_pusat_risiko();
+    return is_admin()  || is_ptj_coordinator() || is_risk_owner()
+        || is_project_coordinator() || is_pengarah_pusat_risiko()
+        || is_program_director();
 }
 
 function can_review_risks(): bool
@@ -42,17 +60,118 @@ function can_review_risks(): bool
         || is_project_coordinator() || is_pengarah_pusat_risiko();
 }
 
+function assigned_ptj_ids(): array
+{
+    static $cache = [];
+
+    $userId = (int)($_SESSION['user_id'] ?? 0);
+    $primaryPtj = (int)($_SESSION['ptj_id'] ?? 0);
+
+    if ($userId <= 0) {
+        return [];
+    }
+
+    $ids = $primaryPtj > 0 ? [$primaryPtj] : [];
+
+    // Program Directors are restricted to one PTJ.
+    if (is_program_director()) {
+        return $ids;
+    }
+
+    if (isset($cache[$userId])) {
+        return $cache[$userId];
+    }
+
+    global $conn;
+
+    $stmt = $conn->prepare("
+        SELECT ptj_id
+        FROM user_ptj
+        WHERE user_id = ?
+    ");
+
+    $stmt->bind_param('i', $userId);
+    $stmt->execute();
+
+    $result = $stmt->get_result();
+
+    while ($row = $result->fetch_assoc()) {
+        $id = (int)$row['ptj_id'];
+
+        if ($id > 0) {
+            $ids[] = $id;
+        }
+    }
+
+    $stmt->close();
+
+    $cache[$userId] = array_values(array_unique($ids));
+
+    return $cache[$userId];
+}
+
 function user_in_ptj(int $ptjId): bool
 {
-    return is_admin() || ($ptjId > 0 && $ptjId === (int)($_SESSION['ptj_id'] ?? 0));
+    return is_admin()
+        || (
+            $ptjId > 0
+            && in_array($ptjId, assigned_ptj_ids(), true)
+        );
 }
 
 function is_assigned_risk_owner(array $row): bool
 {
-    $ownerId = (int)($_SESSION['owner_id'] ?? 0);
-    return is_risk_owner() && $ownerId > 0
-        && $ownerId === (int)($row['risk_owner_id'] ?? 0)
-        && user_in_ptj((int)($row['ptj_id'] ?? 0));
+    if (!is_risk_owner()) {
+        return false;
+    }
+
+    $ptjId = (int)($row['ptj_id'] ?? 0);
+    $riskOwnerId = (int)($row['risk_owner_id'] ?? 0);
+    $accountOwnerId = (int)($_SESSION['owner_id'] ?? 0);
+
+    if ($riskOwnerId <= 0 || !user_in_ptj($ptjId)) {
+        return false;
+    }
+
+    // Direct Risk Owner assignment.
+    if (
+        $accountOwnerId > 0
+        && $accountOwnerId === $riskOwnerId
+    ) {
+        return true;
+    }
+
+    // Secondary PTJ assignment.
+    $userId = (int)($_SESSION['user_id'] ?? 0);
+
+    global $conn;
+
+    $stmt = $conn->prepare("
+        SELECT 1
+        FROM user_ptj up
+        JOIN risk_owner ro
+            ON ro.ptj_id = up.ptj_id
+        WHERE up.user_id = ?
+          AND up.ptj_id = ?
+          AND ro.owner_id = ?
+          AND ro.is_primary = 1
+        LIMIT 1
+    ");
+
+    $stmt->bind_param(
+        'iii',
+        $userId,
+        $ptjId,
+        $riskOwnerId
+    );
+
+    $stmt->execute();
+
+    $allowed = $stmt->get_result()->num_rows === 1;
+
+    $stmt->close();
+
+    return $allowed;
 }
 
 function is_pending_owner_status(?string $status): bool
@@ -67,11 +186,62 @@ function is_terminal_status(?string $status): bool
 
 function can_view_risk(array $row): bool
 {
-    if (is_admin() || is_project_coordinator() || is_pengarah_pusat_risiko()) {
+    if (is_admin()
+        || is_project_coordinator()
+        || is_pengarah_pusat_risiko()) {
         return true;
     }
+
+    if (is_program_director()) {
+        return is_own_registered_risk($row);
+    }
+
     return (is_ptj_coordinator() || is_risk_owner())
         && user_in_ptj((int)($row['ptj_id'] ?? 0));
+}
+
+function risk_visibility_sql(string $alias = ''): string
+{
+    if (
+        $alias !== ''
+        && !preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $alias)
+    ) {
+        throw new InvalidArgumentException(
+            'Invalid SQL table alias.'
+        );
+    }
+
+    $prefix = $alias !== '' ? $alias . '.' : '';
+
+    if (
+        is_admin()
+        || is_project_coordinator()
+        || is_pengarah_pusat_risiko()
+    ) {
+        return '1 = 1';
+    }
+
+    if (is_program_director()) {
+        $userId = (int)($_SESSION['user_id'] ?? 0);
+        $ptjId = (int)($_SESSION['ptj_id'] ?? 0);
+        if ($userId <= 0 || $ptjId <= 0) {
+            return '1 = 0';
+        }
+        return "(
+            {$prefix}created_by = {$userId}
+            AND {$prefix}ptj_id = {$ptjId}
+        )";
+    }
+
+    if (is_ptj_coordinator() || is_risk_owner()) {
+        $ids = assigned_ptj_ids();
+        if (empty($ids)) {
+            return '1 = 0';
+        }
+        $ptjList = implode(',', array_map('intval', $ids));
+        return "{$prefix}ptj_id IN ({$ptjList})";
+    }
+    return '1 = 0';
 }
 
 function can_edit_risk(array $row): bool
@@ -91,7 +261,8 @@ function can_edit_risk(array $row): bool
 
 function can_create_risk(): bool
 {
-    return is_ptj_coordinator();
+    return is_program_director()
+        && (int)($_SESSION['ptj_id'] ?? 0) > 0;
 }
 
 function can_transition_to(array $row, string $newStatus): bool

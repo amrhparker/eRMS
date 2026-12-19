@@ -16,8 +16,13 @@ $order = " ORDER BY r.registration_date DESC, r.risk_id DESC";
 if (is_risk_owner()) {
     $heading = 'Semakan Pemilik Risiko';
     $actions = ['Diterima', 'Baiki Semula', 'Ditolak'];
-    $stmt = $conn->prepare($base . "r.ptj_id = ? AND r.risk_owner_id = ? AND r.risk_status = 'Perancangan Tindakan'" . $order);
-    $stmt->bind_param('ii', $ptjId, $ownerId);
+    $visibility = risk_visibility_sql('r');
+    $stmt = $conn->prepare(
+        $base
+        . $visibility
+        . " AND r.risk_status = 'Perancangan Tindakan'"
+        . $order
+    );
 } elseif (is_ptj_coordinator()) {
     $heading = 'Risiko Untuk Dibaiki Semula';
     $actions = [];
@@ -33,8 +38,21 @@ if (is_risk_owner()) {
     $stmt = $conn->prepare($base . "r.risk_status = 'Menunggu Pengesahan Pengarah'" . $order);
 }
 $stmt->execute();
-$risks = array_values(array_filter($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'can_view_risk'));
+$risks = array_values(
+    array_filter(
+        $stmt->get_result()->fetch_all(MYSQLI_ASSOC),
+        'can_view_risk'
+    )
+);
 $stmt->close();
+if (is_risk_owner()) {
+    $risks = array_values(
+        array_filter(
+            $risks,
+            'is_assigned_risk_owner'
+        )
+    );
+}
 // Retrieve the latest forwarding feedback for each director queue row.
 if (is_pengarah_pusat_risiko()) {
     $feedbackStmt = $conn->prepare("SELECT remarks FROM risk_update WHERE risk_id = ? AND new_status = 'Menunggu Pengesahan Pengarah' ORDER BY update_id DESC LIMIT 1");

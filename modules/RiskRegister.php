@@ -3,8 +3,8 @@ require_once '../config/database.php';
 require_once __DIR__ . '/../includes/email_notifications.php';
 include '../includes/header.php';
 
-// Only PTJ coordinators can create risks
-if (!can_create_risk() || !is_ptj_coordinator()) {
+// Only Program Directors can register risks.
+if (!can_create_risk()) {
     http_response_code(403);
     echo '<div class="alert alert-danger">Anda tiada akses untuk mendaftar risiko.</div>';
     include '../includes/footer.php';
@@ -28,18 +28,33 @@ if ($activePtjId > 0) {
 }
 
 function primaryOwner(mysqli $conn, int $ptjId): ?int {
-    $stmt = $conn->prepare("SELECT r.owner_id FROM risk_owner r
+    $stmt = $conn->prepare("
+        SELECT r.owner_id FROM risk_owner r
         WHERE r.ptj_id = ? AND r.is_primary = 1 AND EXISTS (
-            SELECT 1 FROM user u WHERE u.owner_id = r.owner_id
-            AND u.role = 'risk_owner' AND u.status = 'active' AND u.deleted_at IS NULL
-            AND COALESCE((SELECT up.ptj_id FROM user_ptj up WHERE up.user_id = u.user_id
-                ORDER BY up.is_primary DESC, up.ptj_id ASC LIMIT 1), u.ptj_id) = r.ptj_id
-        )");
+              SELECT 1 FROM user u
+              WHERE u.role = 'risk_owner' AND u.status = 'active'
+                AND u.deleted_at IS NULL AND (
+                    (
+                        u.ptj_id = r.ptj_id
+                        AND u.owner_id = r.owner_id
+                    )
+                    OR EXISTS (
+                        SELECT 1 FROM user_ptj up
+                        WHERE up.user_id = u.user_id
+                          AND up.ptj_id = r.ptj_id
+                    )
+                )
+          )
+    ");
+
     $stmt->bind_param('i', $ptjId);
     $stmt->execute();
     $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
-    return count($rows) === 1 ? (int)$rows[0]['owner_id'] : null;
+
+    return count($rows) === 1
+        ? (int)$rows[0]['owner_id']
+        : null;
 }
 $assignedOwner = $activePtjId > 0 ? primaryOwner($conn, $activePtjId) : null;
 $assignmentError = 'PTJ anda tidak mempunyai Pemilik Risiko utama dengan akaun aktif. Sila hubungi pentadbir.';
@@ -320,7 +335,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
             
             $success = true;
-            send_risk_email_notifications($conn, (int)$newId, 'registered');
+
+            // Registration email routing will be updated
+            // with the revised PTJ and project workflows.
+            // send_risk_email_notifications($conn, (int)$newId, 'registered');
 
         } catch (Throwable $e) {
             $conn->rollback();
@@ -337,7 +355,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 <?php if ($success): ?>
     <div class="alert alert-success d-flex justify-content-between align-items-center">
-        <span>Risiko berjaya didaftarkan dan dihantar kepada Pemilik Risiko untuk semakan.</span>
+        <span>Risiko berjaya didaftarkan.</span>
         <a href="ProjectDetails.php?id=<?php echo $newId; ?>" class="btn btn-sm btn-success">Lihat Rekod</a>
     </div>
 <?php endif; ?>
