@@ -4,6 +4,7 @@ require_once __DIR__ . '/../includes/action_session.php';
 require_action_session();
 
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/risk_owner_helpers.php';
 
 if (!is_admin()) {
     http_response_code(403);
@@ -68,8 +69,11 @@ try {
         throw new DomainException('Akses tidak dibenarkan.');
     }
 
+    $locked = $conn->query('SELECT ptj_id FROM ptj ORDER BY ptj_id FOR UPDATE');
+    $locked->free();
+
     $stmt = $conn->prepare(
-        'SELECT role, status
+        'SELECT role, status, ptj_id, owner_id
          FROM `user`
          WHERE user_id = ?
            AND deleted_at IS NULL
@@ -104,6 +108,41 @@ try {
         );
     }
 
+    if ($status === 'active' && $target['role'] === 'risk_owner') {
+        $directPtj = (int)$target['ptj_id'];
+        $ownerId = (int)$target['owner_id'];
+        if ($directPtj <= 0 || $ownerId <= 0) {
+            throw new DomainException('Akaun Pemilik Risiko tidak mempunyai penugasan PTJ yang sah.');
+        }
+
+        $stmt = $conn->prepare('SELECT ptj_id, is_primary FROM user_ptj WHERE user_id = ? ORDER BY ptj_id FOR UPDATE');
+        $stmt->bind_param('i', $id);
+        $stmt->execute();
+        $assignments = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        $ptjIds = [$directPtj];
+        foreach ($assignments as $assignment) {
+            $assignedPtj = (int)$assignment['ptj_id'];
+            if ((int)$assignment['is_primary'] !== (int)($assignedPtj === $directPtj)) {
+                throw new DomainException('Penugasan PTJ akaun ini tidak konsisten.');
+            }
+            $ptjIds[] = $assignedPtj;
+        }
+
+        foreach (array_unique($ptjIds) as $ptjId) {
+            foreach (active_risk_owner_accounts($conn, $ptjId) as $account) {
+                if ((int)$account['user_id'] !== $id) {
+                    throw new DomainException('Akaun tidak boleh diaktifkan kerana PTJ ini sudah mempunyai Pemilik Risiko aktif.');
+                }
+            }
+            $primary = primary_risk_owner_record($conn, $ptjId);
+            if (!$primary || ($ptjId === $directPtj && (int)$primary['owner_id'] !== $ownerId)) {
+                throw new DomainException('Akaun tidak boleh diaktifkan kerana rekod Pemilik Risiko utama tidak sepadan.');
+            }
+        }
+    }
+
     $stmt = $conn->prepare(
         'UPDATE `user`
          SET status = ?
@@ -118,6 +157,15 @@ try {
     }
 
     $stmt->close();
+
+    if ($status === 'active' && $target['role'] === 'risk_owner') {
+        foreach (array_unique($ptjIds) as $ptjId) {
+            $current = current_risk_owner($conn, $ptjId);
+            if (!$current || (int)$current['user_id'] !== $id) {
+                throw new DomainException('Penugasan Pemilik Risiko tidak dapat disahkan.');
+            }
+        }
+    }
 
     if (!$conn->commit()) {
         throw new RuntimeException('Commit failed');

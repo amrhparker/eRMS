@@ -168,7 +168,7 @@ $recent = $conn->query("
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h4 class="mb-0">Permintaan Kata Laluan</h4>
-    <a href="/dashboard.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali ke Dashboard</a>
+    <a href="/dashboard.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali</a>
 </div>
 
 <?php if ($flash): ?>

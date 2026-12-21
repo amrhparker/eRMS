@@ -98,7 +98,12 @@ $statusOptions = array_values(array_filter(
     fn($s) => isset($presentStatuses[$s])
 ));
 ?>
-
+<style>
+    #searchInput::-webkit-search-cancel-button {
+        filter: grayscale(100%);
+        cursor: pointer;
+    }
+</style>
 <h4 class="mb-3">Penilaian Risiko Projek</h4>
 
 <?php if (isset($_GET['deleted'])): ?>
@@ -122,8 +127,18 @@ $statusOptions = array_values(array_filter(
 <?php endif; ?>
 
 <div class="d-flex flex-wrap gap-2 justify-content-between mb-3">
-    <input type="text" id="searchInput" class="form-control" style="max-width: 320px;" placeholder="Cari..." onkeyup="filterTable()">
-
+    <div class="d-flex gap-2 align-items-center" style="max-width: 420px; width: 100%;">
+        <input
+            type="search"
+            id="searchInput"
+            class="form-control"
+            style="max-width: 320px;"
+            placeholder="Cari risiko..."
+            aria-label="Cari risiko"
+            title="Cari berdasarkan no. risiko, peristiwa, punca utama, keterangan impak, pemilik risiko atau PTJ"
+            oninput="filterTable()"
+        >
+    </div>
     <div class="d-flex gap-2">
         <select id="filterLevel" class="form-select" onchange="filterTable()">
             <option value="">Semua Tahap</option>
@@ -171,9 +186,12 @@ $statusOptions = array_values(array_filter(
         <tbody>
         <?php foreach ($rows as $row): ?>
         <tr
-            data-desc="<?php echo htmlspecialchars(mb_strtolower(implode(' ', [$row['peristiwa'] ?? '', $row['root_cause'] ?? '', $row['impact_description'] ?? '']), 'UTF-8')); ?>"
-            data-owner="<?php echo htmlspecialchars(strtolower((string)$row['owner_name'])); ?>"
-            data-ptj="<?php echo htmlspecialchars(strtolower((string)$row['ptj_name'])); ?>"
+            data-risk-number="<?php echo htmlspecialchars((string)($row['risk_number'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+            data-peristiwa="<?php echo htmlspecialchars((string)($row['peristiwa'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+            data-root-cause="<?php echo htmlspecialchars((string)($row['root_cause'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+            data-impact-description="<?php echo htmlspecialchars((string)($row['impact_description'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+            data-owner="<?php echo htmlspecialchars((string)($row['owner_name'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
+            data-ptj="<?php echo htmlspecialchars((string)($row['ptj_name'] ?? ''), ENT_QUOTES, 'UTF-8'); ?>"
             data-level="<?php echo htmlspecialchars(strtolower((string)$row['risk_level'])); ?>"
             data-status="<?php echo htmlspecialchars(strtolower((string)$row['risk_status'])); ?>"
             data-quarter="<?php echo quarterOf($row['registration_date']); ?>"
@@ -263,30 +281,57 @@ let currentPage = 1;
 // Set when arriving from the dashboard heatmap: the heatmap only counts active risks (excludes Ditolak)
 let activeOnly = false;
 
+function normalizeSearchText(value) {
+    return String(value ?? '')
+        .toLowerCase()
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 function getFilteredRows() {
-    const input = document.getElementById('searchInput').value.toLowerCase();
+    const input = normalizeSearchText(
+        document.getElementById('searchInput').value
+    );
+
     const levelFilter = document.getElementById('filterLevel').value.toLowerCase();
     const statusFilter = document.getElementById('filterStatus').value.toLowerCase();
     const quarterFilter = document.getElementById('filterQuarter').value;
 
-    const rows = Array.from(document.querySelectorAll('#projectTable tbody tr:not(#noResultsMsg)'));
+    const rows = Array.from(
+        document.querySelectorAll(
+            '#projectTable tbody tr:not(#noResultsMsg)'
+        )
+    );
 
     return rows.filter(row => {
-        const desc   = row.dataset.desc   || '';
-        const owner  = row.dataset.owner  || '';
-        const ptj    = row.dataset.ptj    || '';
-        const level  = row.dataset.level  || '';
+        const searchableFields = [
+            row.dataset.riskNumber,
+            row.dataset.peristiwa,
+            row.dataset.rootCause,
+            row.dataset.impactDescription,
+            row.dataset.owner,
+            row.dataset.ptj
+        ];
+
+        const level = row.dataset.level || '';
         const status = row.dataset.status || '';
         const quarter = row.dataset.quarter || '';
 
-        const searchMatches = desc.includes(input) || owner.includes(input) || ptj.includes(input);
+        const searchMatches = input === '' ||
+            searchableFields.some(field =>
+                normalizeSearchText(field).includes(input)
+            );
+
         const levelMatches = levelFilter === '' || level === levelFilter;
         const statusMatches = statusFilter === '' || status === statusFilter;
-
         const quarterMatches = quarterFilter === '' || quarter === quarterFilter;
         const activeMatches = !activeOnly || status !== 'ditolak';
 
-        return searchMatches && levelMatches && statusMatches && quarterMatches && activeMatches;
+        return searchMatches &&
+            levelMatches &&
+            statusMatches &&
+            quarterMatches &&
+            activeMatches;
     });
 }
 

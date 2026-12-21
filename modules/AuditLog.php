@@ -42,7 +42,7 @@ $deletions = $conn->query("
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h4 class="mb-0">Audit Log</h4>
-    <a href="/dashboard.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali ke Dashboard</a>
+    <a href="/dashboard.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali</a>
 </div>
 
 <ul class="nav nav-tabs mb-3">

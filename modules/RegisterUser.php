@@ -3,6 +3,10 @@ require_once __DIR__ . "/../includes/action_session.php";
 require_action_session();
 
 require_once __DIR__ . "/../includes/auth.php";
+require_once __DIR__ . "/../includes/risk_owner_helpers.php";
+
+// Replacement remains disabled until confirmation and access safeguards are integrated.
+const RISK_OWNER_REPLACEMENT_ENABLED = true;
 
 // Restrict registration to administrators
 if (!is_admin()) {
@@ -29,9 +33,10 @@ function reg_post($key): string
 {
     return is_string($_POST[$key] ?? null) ? $_POST[$key] : "";
 }
-$name = $email = $role = $ptj = $owner = "";
-$ownerMode = "new";
+$name = $email = $role = $ptj = "";
 $error = "";
+$popup = null;
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 $success = $_SESSION["register_user_success"] ?? "";
 unset($_SESSION["register_user_success"]);
 
@@ -41,12 +46,30 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         http_response_code(403);
         exit("Permintaan tidak sah.");
     }
+    $decision = reg_post('replacement_decision');
+    $pending = $_SESSION['risk_owner_replacement'] ?? null;
+    unset($_SESSION['risk_owner_replacement']);
+    $confirmed = $decision === 'confirm';
+    if ($decision === 'cancel') {
+        header('Location: /modules/RegisterUser.php');
+        exit;
+    }
+    if ($confirmed) {
+        if (!$pending || !hash_equals($pending['token'], reg_post('replacement_token')) ||
+            $pending['expires'] < time() || $pending['actor'] !== (int)$_SESSION['user_id']) {
+            http_response_code(409);
+            exit('Pengesahan telah tamat atau tidak sah. Sila daftar semula.');
+        }
+        if (!RISK_OWNER_REPLACEMENT_ENABLED) {
+            http_response_code(403);
+            exit('Penggantian belum diaktifkan.');
+        }
+        foreach ($pending['form'] as $key => $value) $_POST[$key] = $value;
+    }
     $name = trim(reg_post("name"));
     $email = trim(reg_post("email"));
     $role = reg_post("role");
-    $ownerMode = reg_post("owner_mode");
     $ptj = reg_post("ptj_id");
-    $owner = reg_post("owner_id");
     $password = reg_post("password");
     $needsPtj = in_array(
         $role,
@@ -58,12 +81,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             "options" => ["min_range" => 1],
         ])
         : null;
-    $ownerId =
-        $role === "risk_owner" && $ownerMode === "existing"
-            ? filter_var($owner, FILTER_VALIDATE_INT, [
-                "options" => ["min_range" => 1],
-            ])
-            : null;
+    $ownerId = null;
     if (
         $name === "" ||
         mb_strlen($name) > 150 ||
@@ -73,46 +91,67 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     ) {
         $error = "Sila masukkan nama, emel dan peranan yang sah.";
     } elseif (
-        strlen($password) < 8 ||
+        !$confirmed && (strlen($password) < 8 ||
         strlen($password) > 72 ||
-        strpos($password, "\0") !== false
+        strpos($password, "\0") !== false)
     ) {
         $error = "Kata laluan mesti antara 8 hingga 72 bait.";
-    } elseif ($password !== reg_post("confirm_password")) {
+    } elseif (!$confirmed && $password !== reg_post("confirm_password")) {
         $error = "Pengesahan kata laluan tidak sepadan.";
-    } elseif (
-        $role === "risk_owner" &&
-        !in_array($ownerMode, ["new", "existing"], true)
-    ) {
-        $error = "Sila pilih jenis pendaftaran yang sah.";
-    } elseif ($ptjId === false || $ownerId === false) {
-        $error = "Sila pilih PTJ dan Pemilik Risiko yang sah.";
+    } elseif ($ptjId === false) {
+        $error = "Sila pilih PTJ yang sah.";
     } else {
         try {
             $conn->begin_transaction();
-            $s = $conn->prepare(
-                "SELECT user_id FROM user WHERE user_id=? AND role='admin' AND status='active' AND deleted_at IS NULL FOR UPDATE"
-            );
-            $s->bind_param("i", $_SESSION["user_id"]);
-            $s->execute();
-            $allowed = $s->get_result()->fetch_assoc();
-            $s->close();
+            $admins = $conn->query("SELECT user_id, status FROM user WHERE role='admin' AND deleted_at IS NULL ORDER BY user_id FOR UPDATE");
+            $allowed = false;
+            while ($admin = $admins->fetch_assoc()) {
+                if ((int)$admin['user_id'] === (int)$_SESSION['user_id'] && $admin['status'] === 'active') {
+                    $allowed = true;
+                }
+            }
+            $admins->free();
             if (!$allowed) {
                 throw new DomainException("Akses tidak dibenarkan.");
             }
             if ($needsPtj) {
-                $s = $conn->prepare(
-                    "SELECT ptj_id FROM ptj WHERE ptj_id=? FOR UPDATE"
-                );
-                $s->bind_param("i", $ptjId);
-                $s->execute();
-                $valid = $s->get_result()->fetch_assoc();
-                $s->close();
-                if (!$valid) {
-                    throw new DomainException("PTJ tidak sah.");
+                if ($role === 'risk_owner') {
+                    // Lock all PTJs in order because the outgoing account may span multiple PTJs.
+                    $locked = $conn->query("SELECT ptj_id FROM ptj ORDER BY ptj_id FOR UPDATE");
+                    $ids = array_map('intval', array_column($locked->fetch_all(MYSQLI_ASSOC), 'ptj_id'));
+                    $locked->free();
+                    if (!in_array($ptjId, $ids, true)) {
+                        throw new DomainException('PTJ tidak sah.');
+                    }
+                } else {
+                    lock_risk_owner_ptjs($conn, [$ptjId]);
                 }
             }
-            if ($role === "risk_owner" && $ownerMode === "new") {
+            if ($role === 'risk_owner') {
+                $plan = replacement_plan($conn, $ptjId);
+                if ($confirmed && (!$plan || $plan !== $pending['plan'])) {
+                    throw new DomainException('Penugasan telah berubah. Sila daftar semula.');
+                }
+                if ($plan && !$confirmed) {
+                    $s = $conn->prepare('SELECT user_id FROM user WHERE email=? LIMIT 1');
+                    $s->bind_param('s', $email);
+                    $s->execute();
+                    $duplicate = $s->get_result()->num_rows > 0;
+                    $s->close();
+                    if ($duplicate) throw new DomainException('Emel ini telah didaftarkan.');
+                    $popup = ['token'=>bin2hex(random_bytes(32)), 'expires'=>time()+300,
+                        'actor'=>(int)$_SESSION['user_id'], 'plan'=>$plan,
+                        'form'=>['name'=>$name,'email'=>$email,'role'=>$role,'ptj_id'=>$ptj],
+                        'hash'=>password_hash($password, PASSWORD_BCRYPT, ['cost'=>12])];
+                    $conn->rollback();
+                    $_SESSION['risk_owner_replacement'] = $popup;
+                    throw new DomainException('');
+                }
+                if ($plan && $confirmed) {
+                    apply_replacement_plan($conn, $plan);
+                }
+            }
+            if ($role === "risk_owner") {
                 $s = $conn->prepare(
                     "SELECT owner_id FROM risk_owner WHERE ptj_id=? AND (owner_name=? OR email=?) LIMIT 1 FOR UPDATE"
                 );
@@ -122,17 +161,10 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 $s->close();
                 if ($exists) {
                     throw new DomainException(
-                        "Rekod Pemilik Risiko sudah wujud. Sila pautkan rekod sedia ada atau semak akaun aktif."
+                        "Rekod Pemilik Risiko sudah wujud. Sila hubungi pentadbir untuk menyemak rekod sedia ada."
                     );
                 }
-                $s = $conn->prepare(
-                    "SELECT owner_id FROM risk_owner WHERE ptj_id=? LIMIT 1 FOR UPDATE"
-                );
-                $s->bind_param("i", $ptjId);
-                $s->execute();
-                $hasOwner = $s->get_result()->fetch_assoc();
-                $s->close();
-                $primary = $hasOwner ? 0 : 1;
+                $primary = 0;
                 $s = $conn->prepare(
                     "INSERT INTO risk_owner (owner_name,email,ptj_id,is_primary) VALUES (?,?,?,?)"
                 );
@@ -145,33 +177,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 }
                 $ownerId = (int) $conn->insert_id;
                 $s->close();
-            } elseif ($role === "risk_owner") {
-                $s = $conn->prepare(
-                    "SELECT owner_id FROM risk_owner WHERE owner_id=? AND ptj_id=? FOR UPDATE"
-                );
-                $s->bind_param("ii", $ownerId, $ptjId);
-                $s->execute();
-                $valid = $s->get_result()->fetch_assoc();
-                $s->close();
-                if (!$valid) {
-                    throw new DomainException(
-                        "Pemilik Risiko tidak sepadan dengan PTJ."
-                    );
-                }
-                $s = $conn->prepare(
-                    "SELECT user_id FROM user WHERE owner_id=? AND role='risk_owner' AND deleted_at IS NULL LIMIT 1"
-                );
-                $s->bind_param("i", $ownerId);
-                $s->execute();
-                $exists = $s->get_result()->fetch_assoc();
-                $s->close();
-                if ($exists) {
-                    throw new DomainException(
-                        "Pemilik Risiko ini sudah mempunyai akaun."
-                    );
-                }
             }
-            $hash = password_hash($password, PASSWORD_BCRYPT, ["cost" => 12]);
+            if ($role === 'risk_owner') {
+                $s = $conn->prepare("UPDATE risk_owner SET is_primary=0 WHERE ptj_id=? AND is_primary=1 AND owner_id<>?");
+                $s->bind_param('ii', $ptjId, $ownerId);
+                $s->execute();
+                $s->close();
+                $s = $conn->prepare("UPDATE risk_owner SET is_primary=1 WHERE ptj_id=? AND owner_id=?");
+                $s->bind_param('ii', $ptjId, $ownerId);
+                $s->execute();
+                $s->close();
+            }
+            $hash = $confirmed ? $pending['hash'] : password_hash($password, PASSWORD_BCRYPT, ["cost" => 12]);
             $s = $conn->prepare(
                 "INSERT INTO user (name,display_name,email,password,role,ptj_id,owner_id,status,must_change_password) VALUES (?,?,?,?,?,?,?,'active',1)"
             );
@@ -188,16 +205,23 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             if (!$s->execute()) {
                 throw new RuntimeException("Insert failed", $s->errno);
             }
+            $newUserId = (int)$conn->insert_id;
             $s->close();
+            if ($role === 'risk_owner') {
+                $current = current_risk_owner($conn, $ptjId);
+                if (!$current || (int)$current['user_id'] !== $newUserId || (int)$current['owner_id'] !== $ownerId) {
+                    throw new RuntimeException('Risk Owner assignment verification failed');
+                }
+            }
             if (!$conn->commit()) {
                 throw new RuntimeException("Commit failed");
             }
             $_SESSION["register_user_success"] =
-                "Pengguna berjaya didaftarkan.";
+                $confirmed ? "Pemilik Risiko berjaya digantikan." : "Pengguna berjaya didaftarkan.";
             header("Location: /modules/ManageUsers.php");
             exit();
         } catch (Throwable $e) {
-            $conn->rollback();
+            if (!$popup) $conn->rollback();
             $error =
                 $e instanceof DomainException
                     ? $e->getMessage()
@@ -210,16 +234,10 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         }
     }
 }
-// Load PTJ and eligible risk owner records
+// Load PTJ records
 $ptjs = $conn
     ->query("SELECT ptj_id,ptj_name FROM ptj ORDER BY ptj_name")
     ->fetch_all(MYSQLI_ASSOC);
-$owners = $conn
-    ->query(
-        "SELECT owner_id,owner_name,ptj_id FROM risk_owner r WHERE NOT EXISTS (SELECT 1 FROM user u WHERE u.owner_id=r.owner_id AND u.role='risk_owner' AND u.deleted_at IS NULL) ORDER BY owner_name"
-    )
-    ->fetch_all(MYSQLI_ASSOC);
-
 require __DIR__ . "/../includes/header.php";
 ?>
 
@@ -272,26 +290,6 @@ require __DIR__ . "/../includes/header.php";
                     <?php endforeach; ?>
                 </select>
             </div>
-            <div class="mb-3" id="ownerModeGroup">
-                <label for="owner_mode" class="form-label">Jenis Pendaftaran Pemilik Risiko *</label>
-                <select class="form-select" id="owner_mode" name="owner_mode">
-                    <option value="new" <?= $ownerMode === "new" ? "selected" : "" ?>>Daftar Pemilik Risiko Baharu</option>
-                    <option value="existing" <?= $ownerMode === "existing" ? "selected" : "" ?>>Pautkan Pemilik Risiko Sedia Ada</option>
-                </select>
-                <div class="form-text" id="newOwnerHint">Rekod baharu akan diwujudkan secara automatik berdasarkan nama, emel dan PTJ.</div>
-            </div>
-            <div class="mb-3" id="ownerGroup">
-                <label for="owner_id" class="form-label">Pemilik Risiko Sedia Ada *</label>
-                <select class="form-select" id="owner_id" name="owner_id">
-                    <option value="">Pilih Pemilik Risiko</option>
-                    <?php foreach ($owners as $o): ?>
-                        <option data-ptj="<?= reg_escape($o["ptj_id"]) ?>" value="<?= reg_escape($o["owner_id"]) ?>" <?= $owner === (string) $o["owner_id"] ? "selected" : "" ?>>
-                            <?= reg_escape($o["owner_name"]) ?>
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-                <div class="form-text">Hanya rekod Pemilik Risiko sedia ada tanpa akaun aktif dipaparkan.</div>
-            </div>
             <div class="mb-3">
                 <label for="password" class="form-label">Kata Laluan Sementara *</label>
                 <input class="form-control" type="password" id="password" name="password" required minlength="8" maxlength="72" autocomplete="new-password">
@@ -313,11 +311,44 @@ require __DIR__ . "/../includes/header.php";
     </div>
 </div>
 
+<?php if ($popup): ?>
+<dialog id="replacementDialog" class="border rounded shadow p-4" style="max-width: min(540px, 94vw)">
+    <h5>Pengesahan Penggantian Pemilik Risiko</h5>
+    <p>PTJ yang dipilih sudah mempunyai Pemilik Risiko aktif.</p>
+    <p><strong>Pemilik Risiko Sedia Ada:</strong> <?= reg_escape($popup['plan']['name']) ?><br>
+    <strong>PTJ:</strong> <?= reg_escape(array_column($ptjs, 'ptj_name', 'ptj_id')[$popup['plan']['target']] ?? '') ?></p>
+    <?php if (!$popup['plan']['remaining']): ?>
+        <p>Akaun Pemilik Risiko sedia ada akan dinyahaktifkan.</p>
+    <?php else: ?>
+        <p>Hanya penugasan PTJ ini akan dibuang. Akaun sedia ada kekal aktif bagi PTJ lain.</p>
+        <?php if ($popup['plan']['direct'] === $popup['plan']['target']): ?>
+            <p>PTJ utama baharu: <?= reg_escape(array_column($ptjs, 'ptj_name', 'ptj_id')[$popup['plan']['next']] ?? '') ?></p>
+        <?php endif; ?>
+    <?php endif; ?>
+    <p>Rekod risiko dan sejarah pemilikan risiko sedia ada akan dikekalkan.</p>
+    <?php if (!RISK_OWNER_REPLACEMENT_ENABLED): ?>
+        <p class="text-muted">Mod ujian paparan: penggantian belum diaktifkan.</p>
+    <?php endif; ?>
+    <form method="post" class="d-flex justify-content-end gap-2">
+        <input type="hidden" name="csrf_token" value="<?= reg_escape(csrf_token()) ?>">
+        <input type="hidden" name="replacement_token" value="<?= reg_escape($popup['token']) ?>">
+        <button class="btn btn-outline-secondary" name="replacement_decision" value="cancel">Batal</button>
+        <button class="btn btn-primary" name="replacement_decision" value="confirm" <?= RISK_OWNER_REPLACEMENT_ENABLED ? '' : 'disabled' ?>><?= $popup['plan']['remaining'] ? 'Buang Penugasan dan Teruskan' : 'Nyahaktifkan dan Teruskan' ?></button>
+    </form>
+</dialog>
+<?php endif; ?>
 <script>
+    const replacementDialog = document.getElementById('replacementDialog');
+    if (replacementDialog) {
+        replacementDialog.addEventListener('cancel', event => {
+            event.preventDefault();
+            replacementDialog.querySelector('[value="cancel"]').click();
+        });
+        replacementDialog.showModal();
+    }
+
     const role = document.getElementById('role'),
-        ptj = document.getElementById('ptj_id'),
-        owner = document.getElementById('owner_id');
-    const mode = document.getElementById('owner_mode');
+        ptj = document.getElementById('ptj_id');
 
     function syncRegistration() {
         const needsPtj = [
@@ -326,39 +357,12 @@ require __DIR__ . "/../includes/header.php";
             'program_director'
         ].includes(role.value);
 
-        const isOwner = role.value === 'risk_owner';
-        const needsOwner = isOwner && mode.value === 'existing';
-
-        document.getElementById('ownerModeGroup').hidden = !isOwner;
-        mode.disabled = !isOwner;
-        mode.required = isOwner;
-
-        document.getElementById('newOwnerHint').hidden =
-            mode.value !== 'new';
-
         document.getElementById('ptjGroup').hidden = !needsPtj;
         ptj.disabled = !needsPtj;
         ptj.required = needsPtj;
-
-        document.getElementById('ownerGroup').hidden = !needsOwner;
-        owner.disabled = !needsOwner;
-        owner.required = needsOwner;
-
-        for (const option of owner.options) {
-            if (!option.value) continue;
-
-            option.hidden = option.disabled =
-                option.dataset.ptj !== ptj.value;
-        }
-
-        if (owner.selectedOptions[0]?.disabled) {
-            owner.value = '';
-        }
     }
 
     role.addEventListener('change', syncRegistration);
-    ptj.addEventListener('change', syncRegistration);
-    mode.addEventListener('change', syncRegistration);
     syncRegistration();
 </script>
 

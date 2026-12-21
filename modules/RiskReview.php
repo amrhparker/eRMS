@@ -13,6 +13,19 @@ $ptjId = (int)($_SESSION['ptj_id'] ?? 0);
 $ownerId = (int)($_SESSION['owner_id'] ?? 0);
 $selectedPtj = 0;
 $ptjOptions = [];
+$searchInput = $_GET['search'] ?? '';
+$search = is_string($searchInput)
+    ? trim($searchInput)
+    : '';
+
+function normalizeReviewSearch(string $value): string {
+    return trim(
+        preg_replace('/\s+/u', ' ', mb_strtolower($value, 'UTF-8'))
+        ?? ''
+    );
+}
+
+$normalizedSearch = normalizeReviewSearch($search);
 
 if (is_project_coordinator()) {
     $ptjResult = $conn->query(
@@ -120,6 +133,28 @@ if (is_risk_owner()) {
         )
     );
 }
+if ($normalizedSearch !== '') {
+    $searchableFields = [ 'risk_number', 'peristiwa', 'root_cause', 'impact_description', 'owner_name', 'ptj_name'];
+
+    $risks = array_values(
+        array_filter(
+            $risks,
+            function ($risk) use ($normalizedSearch, $searchableFields) {
+                foreach ($searchableFields as $field) {
+                    $value = normalizeReviewSearch(
+                        (string)($risk[$field] ?? '')
+                    );
+
+                    if (mb_strpos($value, $normalizedSearch, 0, 'UTF-8') !== false) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        )
+    );
+}
 // Retrieve the latest forwarding feedback for each director queue row.
 if (is_pengarah_pusat_risiko()) {
     $feedbackStmt = $conn->prepare("SELECT remarks FROM risk_update WHERE risk_id = ? AND new_status = 'Menunggu Pengesahan Pengarah' ORDER BY update_id DESC LIMIT 1");
@@ -137,6 +172,13 @@ $flash = $_SESSION['flash'] ?? null;
 unset($_SESSION['flash']);
 ?>
 
+<style>
+    #reviewSearchInput::-webkit-search-cancel-button {
+        filter: grayscale(100%);
+        cursor: pointer;
+    }
+</style>
+
 <h4 class="mb-4">
     <?= htmlspecialchars($heading) ?>
 </h4>
@@ -147,13 +189,23 @@ unset($_SESSION['flash']);
     </div>
 <?php endif; ?>
 
-<?php if (is_project_coordinator()): ?>
-    <form method="GET" action="RiskReview.php" class="card card-body mb-3">
-        <div class="row g-3 align-items-end">
-            <div class="col-md-6">
-                <label for="ptj-filter" class="form-label">
-                    Tapis Mengikut PTJ
-                </label>
+<form method="GET" action="RiskReview.php" id="reviewFilterForm">
+    <div class="row g-3 align-items-end">
+        <div class="col-md-<?= is_project_coordinator() ? '5' : '6' ?>">
+            <input
+                type="search"
+                name="search"
+                id="reviewSearchInput"
+                class="form-control"
+                placeholder="Cari risiko..."
+                aria-label="Cari risiko"
+                title="Cari berdasarkan no. risiko, peristiwa, punca utama, keterangan impak, pemilik risiko atau PTJ"
+                value="<?= htmlspecialchars($search, ENT_QUOTES, 'UTF-8') ?>"
+            >
+        </div>
+
+        <?php if (is_project_coordinator()): ?>
+            <div class="col-md-4">
                 <select name="ptj_id" id="ptj-filter" class="form-select">
                     <option value="0">Semua PTJ</option>
                     <?php foreach ($ptjOptions as $ptj): ?>
@@ -161,31 +213,36 @@ unset($_SESSION['flash']);
                             value="<?= (int)$ptj['ptj_id'] ?>"
                             <?= $selectedPtj === (int)$ptj['ptj_id']
                                 ? 'selected'
-                                : '' ?>>
+                                : '' ?>
+                        >
                             <?= htmlspecialchars($ptj['ptj_name']) ?>
                         </option>
                     <?php endforeach; ?>
                 </select>
             </div>
-            <div class="col-md-auto">
-                <button type="submit" class="btn btn-primary">
-                    Tapis
-                </button>
-                <a href="RiskReview.php"
-                   class="btn btn-outline-secondary">
-                    Tetapkan Semula
-                </a>
-            </div>
+        <?php endif; ?>
+
+        <div class="col-md-auto">
+            <button type="submit" class="btn btn-primary">
+                <?= is_project_coordinator() ? 'Cari / Tapis' : 'Cari' ?>
+            </button>
+
+            <a href="RiskReview.php" class="btn btn-outline-secondary">
+                Reset
+            </a>
         </div>
-    </form>
-    <div class="text-muted small mb-3">
-        <?= count($risks) ?> risiko untuk disemak
     </div>
-<?php endif; ?>
+</form>
+
+<div class="text-muted small mb-3 mt-3">
+    <?= count($risks) ?> risiko untuk disemak
+</div>
 
 <?php if (empty($risks)): ?>
     <div class="alert alert-info">
-        <?php if (is_project_coordinator() && $selectedPtj > 0): ?>
+        <?php if ($normalizedSearch !== ''): ?>
+            Tiada risiko sepadan dengan carian anda.
+        <?php elseif (is_project_coordinator() && $selectedPtj > 0): ?>
             Tiada risiko untuk disemak bagi PTJ yang dipilih.
         <?php else: ?>
             Tiada risiko untuk disemak pada masa ini.
@@ -196,7 +253,7 @@ unset($_SESSION['flash']);
         <table class="table table-hover align-middle">
             <thead class="table-light">
                 <tr>
-                    <th>#</th>
+                    <th>No. Risiko</th>
                     <th>Tahun</th>
                     <?php if (is_project_coordinator()): ?>
                         <th>PTJ</th>
@@ -211,7 +268,7 @@ unset($_SESSION['flash']);
             <tbody>
             <?php foreach ($risks as $r): ?>
                 <tr>
-                    <td><?= (int)$r['risk_id'] ?></td>
+                    <td><?= htmlspecialchars((string)($r['risk_number'] ?? '-')) ?></td>
                     <td><?= htmlspecialchars((string)($r['year'] ?? '-')) ?></td>
                     
                     <?php if (is_project_coordinator()): ?>
@@ -315,33 +372,45 @@ unset($_SESSION['flash']);
 </div>
 
 <script>
-// Populate modal fields when a row's "Semak" button is clicked
-const reviewModal = document.getElementById('reviewModal');
-reviewModal.addEventListener('show.bs.modal', (event) => {
-    const btn = event.relatedTarget;
-    document.getElementById('modal-risk-id').value     = btn.dataset.riskId;
-    document.getElementById('modal-risk-number').textContent = btn.dataset.riskNumber;
-    document.getElementById('modal-peristiwa').textContent = btn.dataset.peristiwa;
-    document.getElementById('modal-root-cause').textContent = btn.dataset.rootCause;
-    document.getElementById('modal-impact-description').textContent = btn.dataset.impactDescription;
-    document.getElementById('modal-remarks').value = '';
-    const feedback = document.getElementById('modal-feedback');
-    if (feedback) feedback.textContent = btn.dataset.feedback || '-';
-    const action = document.getElementById('modal-action');
-    action.value = '';
-    action.dispatchEvent(new Event('change'));
-});
+    const reviewSearchInput = document.getElementById('reviewSearchInput');
+    const reviewFilterForm = document.getElementById('reviewFilterForm');
 
-// Show/hide the "required" asterisk when the action changes
-const actionSelect = document.getElementById('modal-action');
-if (actionSelect) {
-    actionSelect.addEventListener('change', () => {
-        const requires = ['Baiki Semula', 'Ditolak', 'Menunggu Pengesahan Pengarah'].includes(actionSelect.value);
-        const mark = document.getElementById('remark-required');
-        mark.classList.toggle('d-none', !requires);
-        document.getElementById('modal-remarks').required = requires;
+    if (reviewSearchInput && reviewFilterForm) {
+        const appliedSearch = reviewSearchInput.value.trim();
+        reviewSearchInput.addEventListener('input', () => {
+            if (reviewSearchInput.value.trim() === '' && appliedSearch !== '') {
+                reviewFilterForm.requestSubmit();
+            }
+        });
+    }
+
+    // Populate modal fields when a row's "Semak" button is clicked
+    const reviewModal = document.getElementById('reviewModal');
+    reviewModal.addEventListener('show.bs.modal', (event) => {
+        const btn = event.relatedTarget;
+        document.getElementById('modal-risk-id').value     = btn.dataset.riskId;
+        document.getElementById('modal-risk-number').textContent = btn.dataset.riskNumber;
+        document.getElementById('modal-peristiwa').textContent = btn.dataset.peristiwa;
+        document.getElementById('modal-root-cause').textContent = btn.dataset.rootCause;
+        document.getElementById('modal-impact-description').textContent = btn.dataset.impactDescription;
+        document.getElementById('modal-remarks').value = '';
+        const feedback = document.getElementById('modal-feedback');
+        if (feedback) feedback.textContent = btn.dataset.feedback || '-';
+        const action = document.getElementById('modal-action');
+        action.value = '';
+        action.dispatchEvent(new Event('change'));
     });
-}
+
+    // Show/hide the "required" asterisk when the action changes
+    const actionSelect = document.getElementById('modal-action');
+    if (actionSelect) {
+        actionSelect.addEventListener('change', () => {
+            const requires = ['Baiki Semula', 'Ditolak', 'Menunggu Pengesahan Pengarah'].includes(actionSelect.value);
+            const mark = document.getElementById('remark-required');
+            mark.classList.toggle('d-none', !requires);
+            document.getElementById('modal-remarks').required = requires;
+        });
+    }
 </script>
 
 <?php include __DIR__ . '/../includes/footer.php'; ?>

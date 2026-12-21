@@ -5,6 +5,7 @@ require_action_session();
 //Bootstrap 
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/../includes/auth.php';
+require_once __DIR__ . '/../includes/risk_owner_helpers.php';
 require_once __DIR__ . '/../includes/notifications.php';
 require_once __DIR__ . '/../includes/email_notifications.php';
 
@@ -46,8 +47,22 @@ if ($riskId <= 0 || $newStatus === '') {
 }
 
 // Lock the current row before checking permissions and applying changes.
-$conn->begin_transaction();
+$transactionStarted = false;
 try {
+    $lookup = $conn->prepare("SELECT ptj_id FROM risk_register WHERE risk_id = ?");
+    $lookup->bind_param('i', $riskId);
+    $lookup->execute();
+    $initialRisk = $lookup->get_result()->fetch_assoc();
+    $lookup->close();
+    if (!$initialRisk) {
+        flash('danger', 'Risiko tidak dijumpai.');
+        redirect('/modules/RiskReview.php');
+    }
+    $ptjId = (int)$initialRisk['ptj_id'];
+    $conn->begin_transaction();
+    $transactionStarted = true;
+    lock_risk_owner_ptjs($conn, [$ptjId]);
+
     $stmt = $conn->prepare("SELECT * FROM risk_register WHERE risk_id = ? FOR UPDATE");
     $stmt->bind_param('i', $riskId);
     $stmt->execute();
@@ -56,6 +71,8 @@ try {
     $denial = null;
     if (!$risk) {
         $denial = 'Risiko tidak dijumpai.';
+    } elseif ((int)$risk['ptj_id'] !== $ptjId) {
+        $denial = 'Penugasan PTJ risiko telah berubah. Sila muat semula halaman.';
     } elseif (!can_view_risk($risk) || !can_transition_to($risk, $newStatus)) {
         $denial = 'Anda tidak dibenarkan melakukan tindakan ini.';
     } elseif (transition_requires_remark($newStatus) && $remarks === '') {
@@ -172,13 +189,18 @@ try {
         throw new Exception($conn->error);
     }
     
+    $transactionStarted = false;
     if ($notificationEvent !== null) {
-        send_risk_email_notifications(
+        try {
+            send_risk_email_notifications(
             $conn,
             (int)$riskId,
             $notificationEvent,
             $remarks
-        );
+            );
+        } catch (Throwable $emailError) {
+            error_log('Risk transition email failed; risk=' . $riskId);
+        }
     }
 
 
@@ -203,7 +225,9 @@ try {
         );
     }
 } catch (Throwable $e) {
-    $conn->rollback();
+    if ($transactionStarted) {
+        $conn->rollback();
+    }
     error_log('Risk transition failed: ' . $e->getMessage());
     flash('danger', 'Ralat semasa mengemas kini status. Sila cuba lagi.');
 }

@@ -101,7 +101,7 @@ $tarikhKemaskini = $row['update_date'] ? date('d/m/Y', strtotime($row['update_da
 
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h4 class="mb-0">Butiran Risiko</h4>
-    <a href="Project.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali ke Senarai</a>
+    <a href="Project.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali</a>
 </div>
 
 <div class="card p-4 mb-4">

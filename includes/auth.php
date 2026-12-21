@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/risk_owner_helpers.php';
 // Check if current user is an Admin.
 function is_admin(): bool
 {
@@ -135,52 +136,14 @@ function is_assigned_risk_owner(array $row): bool
     }
 
     $ptjId = (int)($row['ptj_id'] ?? 0);
-    $riskOwnerId = (int)($row['risk_owner_id'] ?? 0);
-    $accountOwnerId = (int)($_SESSION['owner_id'] ?? 0);
-
-    if ($riskOwnerId <= 0 || !user_in_ptj($ptjId)) {
-        return false;
-    }
-
-    // Direct Risk Owner assignment.
-    if (
-        $accountOwnerId > 0
-        && $accountOwnerId === $riskOwnerId
-    ) {
-        return true;
-    }
-
-    // Secondary PTJ assignment.
     $userId = (int)($_SESSION['user_id'] ?? 0);
-
     global $conn;
 
-    $stmt = $conn->prepare("
-        SELECT 1
-        FROM user_ptj up
-        JOIN risk_owner ro
-            ON ro.ptj_id = up.ptj_id
-        WHERE up.user_id = ?
-          AND up.ptj_id = ?
-          AND ro.owner_id = ?
-          AND ro.is_primary = 1
-        LIMIT 1
-    ");
-
-    $stmt->bind_param(
-        'iii',
-        $userId,
-        $ptjId,
-        $riskOwnerId
-    );
-
-    $stmt->execute();
-
-    $allowed = $stmt->get_result()->num_rows === 1;
-
-    $stmt->close();
-
-    return $allowed;
+    // Direct Risk Owner assignment.
+    // Secondary PTJ assignment.
+    $owner = current_risk_owner($conn, $ptjId);
+    return $userId > 0 && $owner !== null
+        && (int)$owner['user_id'] === $userId;
 }
 
 function is_pending_owner_status(?string $status): bool

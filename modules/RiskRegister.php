@@ -29,33 +29,8 @@ if ($activePtjId > 0) {
 }
 
 function primaryOwner(mysqli $conn, int $ptjId): ?int {
-    $stmt = $conn->prepare("
-        SELECT r.owner_id FROM risk_owner r
-        WHERE r.ptj_id = ? AND r.is_primary = 1 AND EXISTS (
-              SELECT 1 FROM user u
-              WHERE u.role = 'risk_owner' AND u.status = 'active'
-                AND u.deleted_at IS NULL AND (
-                    (
-                        u.ptj_id = r.ptj_id
-                        AND u.owner_id = r.owner_id
-                    )
-                    OR EXISTS (
-                        SELECT 1 FROM user_ptj up
-                        WHERE up.user_id = u.user_id
-                          AND up.ptj_id = r.ptj_id
-                    )
-                )
-          )
-    ");
-
-    $stmt->bind_param('i', $ptjId);
-    $stmt->execute();
-    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $stmt->close();
-
-    return count($rows) === 1
-        ? (int)$rows[0]['owner_id']
-        : null;
+    $owner = current_risk_owner($conn, $ptjId);
+    return $owner === null ? null : (int)$owner['owner_id'];
 }
 
 function activePtjCoordinatorCount(mysqli $conn, int $ptjId): int
@@ -249,6 +224,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $conn->begin_transaction();
         try {
+            lock_risk_owner_ptjs($conn, [$activePtjId]);
             $conn->query("SELECT last_used FROM risk_number_sequence WHERE id = 1 FOR UPDATE");
 
             $nextNumber = 1;
@@ -399,7 +375,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
 <div class="d-flex flex-wrap gap-2 justify-content-between align-items-center mb-3">
     <h4 class="mb-0">Daftar Risiko Baharu<?php if ($activePtjName !== ''): ?> – <?php echo htmlspecialchars($activePtjName); ?><?php endif; ?></h4>
-    <a href="Project.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali ke Senarai</a>
+    <a href="Project.php" class="btn btn-outline-secondary btn-sm">&larr; Kembali</a>
 </div>
 
 <?php if ($success): ?>

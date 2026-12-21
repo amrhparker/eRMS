@@ -153,7 +153,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             kata laluan sementara. Anda perlu menukar kata laluan selepas log masuk.
         </div>
         <div class="d-grid">
-            <a href="login.php" class="btn btn-primary">Kembali ke Log Masuk</a>
+            <a href="login.php" class="btn btn-primary">Kembali</a>
         </div>
     <?php else: ?>
         <?php if (!empty($errors)): ?>
@@ -184,7 +184,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     <?php endif; ?>
 
     <div class="fp-links">
-        <a href="login.php">&larr; Kembali ke Log Masuk</a>
+        <a href="login.php">&larr; Kembali</a>
     </div>
 </div>
 </body>

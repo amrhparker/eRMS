@@ -356,6 +356,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $conn->begin_transaction();
         try {
+            lock_risk_owner_ptjs($conn, [$fixedPtj]);
             // Recheck permission and workflow state under a row lock.
             $lock = $conn->prepare("SELECT * FROM risk_register WHERE risk_id = ? FOR UPDATE");
             $lock->bind_param('i', $risk_id);
@@ -742,7 +743,7 @@ $correctionRoleLabels = [
            class="btn btn-sm btn-success">
 
             <?= $wasResubmit
-                ? 'Kembali ke Senarai Risiko'
+                ? 'Kembali'
                 : 'Lihat Rekod' ?>
         </a>
     </div>

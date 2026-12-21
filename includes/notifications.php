@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/risk_owner_helpers.php';
 
 function risk_notification_recipients(
     mysqli $conn,
@@ -27,7 +28,6 @@ function risk_notification_recipients(
     }
 
     $ptjId = (int)$risk['ptj_id'];
-    $ownerId = (int)$risk['risk_owner_id'];
     $creatorId = (int)$risk['created_by'];
 
     $recipients = [];
@@ -70,37 +70,15 @@ function risk_notification_recipients(
 
         } elseif ($role === 'risk_owner') {
 
-            $stmt = $conn->prepare("
-                SELECT u.user_id, u.name, u.email
-                FROM `user` u
-                WHERE u.role = 'risk_owner'
-                  AND u.status = 'active'
-                  AND u.deleted_at IS NULL
-                  AND (
-                      (
-                          u.ptj_id = ?
-                          AND u.owner_id = ?
-                      )
-                      OR EXISTS (
-                          SELECT 1
-                          FROM user_ptj up
-                          JOIN risk_owner ro
-                            ON ro.ptj_id = up.ptj_id
-                          WHERE up.user_id = u.user_id
-                            AND up.ptj_id = ?
-                            AND ro.owner_id = ?
-                            AND ro.is_primary = 1
-                      )
-                  )
-            ");
-
-            $stmt->bind_param(
-                'iiii',
-                $ptjId,
-                $ownerId,
-                $ptjId,
-                $ownerId
-            );
+            $owner = current_risk_owner($conn, $ptjId);
+            if ($owner !== null) {
+                $recipients[(int)$owner['user_id']] = [
+                    'user_id' => $owner['user_id'],
+                    'name' => $owner['name'],
+                    'email' => $owner['email']
+                ];
+            }
+            continue;
 
         } else {
 
