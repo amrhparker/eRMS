@@ -156,12 +156,13 @@ if (is_risk_owner() || is_ptj_coordinator()) {
     }
 }
 
-// PROGRAM DIRECTOR / PTJ COORDINATOR:
+// PROGRAM DIRECTOR:
 // Personally registered risks within authorized visibility.
 $myRiskCount = 0;
+$correctionCount = 0;
 $recentRisks = [];
 
-if (is_program_director() || is_ptj_coordinator()) {
+if (is_program_director()) {
     $visibility = risk_visibility_sql('r');
 
     $stmt = $conn->prepare("
@@ -175,7 +176,19 @@ if (is_program_director() || is_ptj_coordinator()) {
     $stmt->execute();
     $myRiskCount = (int)$stmt->get_result()->fetch_assoc()['total'];
     $stmt->close();
+    $stmt = $conn->prepare("
+        SELECT COUNT(*) AS total
+        FROM risk_register r
+        WHERE r.created_by = ?
+        AND {$visibility}
+        AND r.risk_status = 'Baiki Semula'
+        AND r.workflow_stage = 'program_director'
+    ");
 
+    $stmt->bind_param('i', $userId);
+    $stmt->execute();
+    $correctionCount = (int)$stmt->get_result()->fetch_assoc()['total'];
+    $stmt->close();
     $stmt = $conn->prepare("
         SELECT
             r.risk_id,
@@ -196,6 +209,90 @@ if (is_program_director() || is_ptj_coordinator()) {
     $stmt->close();
 }
 
+// PTJ COORDINATOR: review activity
+$coordinatorPending = 0;
+$coordinatorForwarded = 0;
+$coordinatorReturned = 0;
+$recentCoordinatorReviews = [];
+
+if (is_ptj_coordinator()) {
+    $visibility = risk_visibility_sql('r');
+
+    $result = $conn->query("
+        SELECT COUNT(*) AS total
+        FROM risk_register r
+        WHERE {$visibility}
+          AND r.risk_status = 'Perancangan Tindakan'
+          AND r.workflow_stage = 'ptj_coordinator'
+    ");
+
+    $coordinatorPending =
+        (int)$result->fetch_assoc()['total'];
+
+    $result->free();
+
+    $stmt = $conn->prepare("
+        SELECT
+            SUM(
+                u.old_status = 'Perancangan Tindakan'
+                AND u.new_status = 'Perancangan Tindakan'
+            ) AS forwarded,
+            SUM(
+                u.new_status = 'Baiki Semula'
+            ) AS returned
+        FROM risk_update u
+        JOIN risk_register r
+            ON r.risk_id = u.risk_id
+        WHERE u.updated_by = ?
+          AND {$visibility}
+    ");
+
+    $stmt->bind_param('i', $userId);
+    $stmt->execute();
+
+    $counts = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    $coordinatorForwarded =
+        (int)($counts['forwarded'] ?? 0);
+
+    $coordinatorReturned =
+        (int)($counts['returned'] ?? 0);
+
+    $stmt = $conn->prepare("
+        SELECT
+            u.update_date,
+            u.old_status,
+            u.new_status,
+            u.remarks,
+            r.risk_id,
+            r.risk_number,
+            r.peristiwa
+        FROM risk_update u
+        JOIN risk_register r
+            ON r.risk_id = u.risk_id
+        WHERE u.updated_by = ?
+          AND {$visibility}
+          AND (
+              (
+                  u.old_status = 'Perancangan Tindakan'
+                  AND u.new_status = 'Perancangan Tindakan'
+              )
+              OR u.new_status = 'Baiki Semula'
+          )
+        ORDER BY u.update_date DESC, u.update_id DESC
+        LIMIT 5
+    ");
+
+    $stmt->bind_param('i', $userId);
+    $stmt->execute();
+
+    $recentCoordinatorReviews =
+        $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+
+    $stmt->close();
+}
+
 // RISK OWNER: review activity
 $pendingCount    = 0;
 $approvedCount   = 0;
@@ -213,6 +310,7 @@ if ($role === 'risk_owner') {
         FROM risk_register r
         WHERE {$visibility}
         AND r.risk_status = 'Perancangan Tindakan'
+        AND r.workflow_stage = 'risk_owner'
     ");
     $pendingCount = 0;
     while ($risk = $result->fetch_assoc()) {
@@ -295,12 +393,32 @@ if ($role === 'admin') {
 }
 
 // System-wide queue and personal actions for the two final reviewers.
-$reviewPending = $reviewCompleted = 0;
+$reviewPending = $reviewCompleted = $reviewReturned = 0;
 if (is_project_coordinator() || is_pengarah_pusat_risiko()) {
-    $queueStatus = is_project_coordinator() ? 'Diterima' : 'Menunggu Pengesahan Pengarah';
-    $doneStatus = is_project_coordinator() ? 'Menunggu Pengesahan Pengarah' : 'Disahkan';
-    $stmt = $conn->prepare("SELECT COUNT(*) AS c FROM risk_register WHERE risk_status = ?");
-    $stmt->bind_param('s', $queueStatus);
+    $queueStatus = is_project_coordinator()
+        ? 'Diterima'
+        : 'Menunggu Pengesahan Pengarah';
+
+    $queueStage = is_project_coordinator()
+        ? 'project_coordinator'
+        : 'pengarah_pusat_risiko';
+
+    $doneStatus = is_project_coordinator()
+        ? 'Menunggu Pengesahan Pengarah'
+        : 'Disahkan';
+
+    $stmt = $conn->prepare("
+        SELECT COUNT(*) AS c
+        FROM risk_register
+        WHERE risk_status = ?
+        AND workflow_stage = ?
+    ");
+
+    $stmt->bind_param(
+        'ss',
+        $queueStatus,
+        $queueStage
+    );
     $stmt->execute();
     $reviewPending = (int)$stmt->get_result()->fetch_assoc()['c'];
     $stmt->close();
@@ -309,6 +427,19 @@ if (is_project_coordinator() || is_pengarah_pusat_risiko()) {
     $stmt->execute();
     $reviewCompleted = (int)$stmt->get_result()->fetch_assoc()['c'];
     $stmt->close();
+    if (is_project_coordinator()) {
+        $stmt = $conn->prepare("
+            SELECT COUNT(DISTINCT risk_id) AS c
+            FROM risk_update
+            WHERE updated_by = ?
+              AND new_status = 'Baiki Semula'
+        ");
+    
+        $stmt->bind_param('i', $userId);
+        $stmt->execute();
+        $reviewReturned = (int)$stmt->get_result()->fetch_assoc()['c'];
+        $stmt->close();
+    }
 }
 
 function statusBadgeClass($status) {
@@ -416,13 +547,30 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
                 </div>
             </div>
 
-            <?php if (is_program_director() || is_ptj_coordinator()): ?>
+            <?php if (is_program_director()): ?>
                 <!-- REGISTRATION ACTIVITY CARD -->
                 <div class="card p-3 profile-card">
                     <h6 class="fw-bold mb-3">Aktiviti</h6>
                     <div class="stat-grid mb-3">
-                        <?php echo statTile($myRiskCount, 'Risiko Yang Saya Daftarkan', 'primary'); ?>
+                        <?php echo statTile(
+                            $myRiskCount,
+                            'Risiko Yang Saya Daftarkan',
+                            'primary'
+                        ); ?>
+
+                        <?php echo statTile(
+                            $correctionCount,
+                            'Risiko Perlu Dibaiki',
+                            'warning'
+                        ); ?>
                     </div>
+
+                    <?php if ($correctionCount > 0): ?>
+                        <a href="modules/Project.php?status=Baiki%20Semula"
+                        class="btn btn-sm btn-outline-primary w-100 mb-3">
+                            Lihat Risiko Perlu Dibaiki
+                        </a>
+                    <?php endif; ?>
 
                     <?php if (empty($recentRisks)): ?>
                         <div class="text-muted">Belum ada risiko didaftarkan.</div>
@@ -443,13 +591,83 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
                     <?php endif; ?>
                 </div>
 
+                <?php elseif (is_ptj_coordinator()): ?>
+                    <!-- PTJ COORDINATOR CARD -->
+                    <div class="card p-3 profile-card">
+                        <h6 class="fw-bold mb-3">Aktiviti Semakan</h6>
+
+                        <div class="stat-grid mb-3">
+                            <?php echo statTile(
+                                $coordinatorPending,
+                                'Menunggu Semakan',
+                                'warning'
+                            ); ?>
+
+                            <?php echo statTile(
+                                $coordinatorForwarded,
+                                'Dihantar kepada Pemilik Risiko',
+                                'success'
+                            ); ?>
+
+                            <?php echo statTile(
+                                $coordinatorReturned,
+                                'Dikembalikan',
+                                'info'
+                            ); ?>
+                        </div>
+
+                        <a href="modules/RiskReview.php"
+                        class="btn btn-sm btn-outline-primary w-100 mb-3">
+                            Lihat Senarai Semakan
+                        </a>
+
+                        <?php if (empty($recentCoordinatorReviews)): ?>
+                            <div class="text-muted small">
+                                Belum ada semakan dibuat.
+                            </div>
+                        <?php else: ?>
+                            <div class="recent-heading">
+                                5 Semakan Terakhir
+                            </div>
+
+                            <ul class="list-unstyled mb-0 profile-recent">
+                                <?php foreach ($recentCoordinatorReviews as $r): ?>
+                                    <li class="recent-item">
+                                        <span class="risk-no">
+                                            #<?php echo htmlspecialchars($r['risk_number']); ?>
+                                        </span>
+
+                                        <a href="modules/ProjectDetails.php?id=<?php echo (int)$r['risk_id']; ?>"
+                                        class="profile-recent-desc"
+                                        title="<?php echo displayOrDash($r['peristiwa']); ?>">
+
+                                            <?php echo displayOrDash($r['peristiwa']); ?>
+
+                                        </a>
+
+                                        <?php if (
+                                            $r['old_status'] === 'Perancangan Tindakan'
+                                            && $r['new_status'] === 'Perancangan Tindakan'
+                                        ): ?>
+                                            <span class="badge rounded-pill bg-success">
+                                                Dihantar
+                                            </span>
+                                        <?php else: ?>
+                                            <?php echo statusBadge($r['new_status']); ?>
+                                        <?php endif; ?>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                        <?php endif; ?>
+                    </div>
+
             <?php elseif ($role === 'risk_owner'): ?>
                 <!-- RISK OWNER CARD -->
                 <div class="card p-3 profile-card">
                     <h6 class="fw-bold mb-3">Aktiviti Semakan</h6>
 
                     <div class="stat-grid mb-3">
-                        <?php echo statTile($pendingCount, 'Menunggu Semakan', 'warning'); ?>
+                        <?php echo statTile($pendingCount, 'Menunggu Penilaian', 'warning'); ?>
                         <?php echo statTile($approvedCount, 'Diterima', 'success'); ?>
                         <?php echo statTile($rejectedCount, 'Ditolak', 'danger'); ?>
                         <?php echo statTile($sentBackCount, 'Dikembalikan', 'info'); ?>
@@ -483,11 +701,37 @@ function statTile($value, $label, $color = 'primary', $extraClass = '') {
             <?php elseif (is_project_coordinator() || is_pengarah_pusat_risiko()): ?>
                 <div class="card p-3 profile-card">
                     <h6 class="fw-bold mb-3">Aktiviti Semakan</h6>
+
                     <div class="stat-grid mb-3">
-                        <?php echo statTile($reviewPending, is_project_coordinator() ? 'Menunggu Semakan' : 'Menunggu Pengesahan', 'warning'); ?>
-                        <?php echo statTile($reviewCompleted, is_project_coordinator() ? 'Saya Hantar kepada Pengarah' : 'Saya Sahkan', 'success'); ?>
+                        <?php echo statTile(
+                            $reviewPending,
+                            is_project_coordinator()
+                                ? 'Menunggu Semakan'
+                                : 'Menunggu Pengesahan',
+                            'warning'
+                        ); ?>
+
+                        <?php echo statTile(
+                            $reviewCompleted,
+                            is_project_coordinator()
+                                ? 'Jumlah Telah Dihantar kepada Pengarah'
+                                : 'Telah Disahkan',
+                            'success'
+                        ); ?>
+
+                        <?php if (is_project_coordinator()): ?>
+                            <?php echo statTile(
+                                $reviewReturned,
+                                'Jumlah Risiko Dikembalikan',
+                                'info'
+                            ); ?>
+                        <?php endif; ?>
                     </div>
-                    <a href="modules/RiskReview.php" class="btn btn-sm btn-outline-primary w-100">Lihat Senarai Semakan</a>
+
+                    <a href="modules/RiskReview.php"
+                    class="btn btn-sm btn-outline-primary w-100">
+                        Lihat Senarai Semakan
+                    </a>
                 </div>
             <?php elseif (is_admin()): ?>
                 <!-- ADMIN CARD -->

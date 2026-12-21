@@ -1,19 +1,19 @@
 <?php
-
 use PHPMailer\PHPMailer\PHPMailer;
+require_once __DIR__ . '/notifications.php';
 
 /** Call only after the risk transaction has committed. Never throws to caller. */
-function send_risk_email_notifications(mysqli $conn, int $riskId, string $event): void
-{
+function send_risk_email_notifications(mysqli $conn, int $riskId, string $event, string $remarks = '', ?int $onlyUserId = null): void {    
     try {
         $events = [
-            'registered' => ['Risiko Baharu Memerlukan Tindakan Anda', ['risk_owner']],
-            'accepted' => ['Risiko Diterima untuk Semakan', ['project_coordinator']],
-            'correction' => ['Risiko Memerlukan Pembetulan', ['ptj_coordinator']],
-            'resubmitted' => ['Risiko Dihantar Semula', ['risk_owner']],
-            'rejected' => ['Risiko Ditolak', ['ptj_coordinator']],
-            'forwarded' => ['Risiko Menunggu Pengesahan Pengarah', ['pengarah_pusat_risiko']],
-            'verified' => ['Risiko Disahkan', ['ptj_coordinator', 'risk_owner']],
+            'registered' => 'Risiko Baharu Memerlukan Semakan Penyelaras PTJ',        
+            'ptj_forwarded' => 'Risiko Memerlukan Penilaian Pemilik Risiko',        
+            'correction' => 'Risiko Memerlukan Pembetulan',        
+            'resubmitted' => 'Risiko Dihantar Semula',        
+            'accepted' => 'Risiko Diterima untuk Semakan',        
+            'rejected' => 'Risiko Ditolak',        
+            'forwarded' => 'Risiko Menunggu Pengesahan Pengarah',
+            'verified' => 'Risiko Disahkan'
         ];
         if (!isset($events[$event])) { throw new RuntimeException('Unknown email event'); }
         $config = require __DIR__ . '/../config/mail.php';
@@ -24,40 +24,56 @@ function send_risk_email_notifications(mysqli $conn, int $riskId, string $event)
         }
         if (empty($config['username']) || empty($config['password'])) { throw new RuntimeException('SMTP credentials missing'); }
         require_once __DIR__ . '/../vendor/autoload.php';
-        $stmt = $conn->prepare('SELECT r.risk_id,r.risk_number,r.peristiwa,r.risk_level,r.risk_status,r.ptj_id,r.risk_owner_id,p.ptj_name FROM risk_register r LEFT JOIN ptj p ON p.ptj_id=r.ptj_id WHERE r.risk_id=?');
+        $stmt = $conn->prepare("
+            SELECT
+                r.risk_id,
+                r.risk_number,
+                r.peristiwa,
+                r.risk_level,
+                r.risk_status,
+                r.workflow_stage,
+                r.ptj_id,
+                r.risk_owner_id,
+                r.created_by,
+                p.ptj_name
+            FROM risk_register r
+            LEFT JOIN ptj p
+                ON p.ptj_id = r.ptj_id
+            WHERE r.risk_id = ?
+        ");
         $stmt->bind_param('i', $riskId);
         $stmt->execute();
         $risk = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (!$risk) { throw new RuntimeException('Risk not found'); }
-        [$subject, $roles] = $events[$event];
+        $subject = $events[$event];
         $recipients = [];
-        foreach ($roles as $role) {
-            $sql = "SELECT u.user_id,u.email FROM `user` u WHERE u.role=? AND u.status='active' AND u.deleted_at IS NULL";
-            // Match the effective PTJ used at login, not unrelated secondary memberships.
-            $ptj = (int)$risk['ptj_id'];
-            $owner = (int)$risk['risk_owner_id'];
-            if ($role === 'risk_owner' || $role === 'ptj_coordinator') {
-                $sql .= ' AND COALESCE((SELECT up.ptj_id FROM user_ptj up WHERE up.user_id=u.user_id AND up.is_primary=1 ORDER BY up.ptj_id LIMIT 1),u.ptj_id)=?';
-                if ($role === 'risk_owner') { $sql .= ' AND u.owner_id=?'; }
+        $eligibleUsers = risk_notification_recipients(
+            $conn,
+            $risk,
+            $event
+        );
+
+        foreach ($eligibleUsers as $recipient) {
+            if ( $onlyUserId !== null && (int)$recipient['user_id'] !== $onlyUserId) {
+                continue;
             }
-            $stmt = $conn->prepare($sql);
-            if ($role === 'risk_owner') { $stmt->bind_param('sii', $role, $ptj, $owner); }
-            elseif ($role === 'ptj_coordinator') { $stmt->bind_param('si', $role, $ptj); }
-            else { $stmt->bind_param('s', $role); }
-            $stmt->execute();
-            $rows = $stmt->get_result();
-            while ($row = $rows->fetch_assoc()) {
-                $email = trim((string)$row['email']);
-                if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
-                    $recipients[strtolower($email)] = $email;
-                }
+        
+            $email = trim((string)$recipient['email']);
+        
+            if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
+                $recipients[strtolower($email)] = $email;
             }
-            $stmt->close();
         }
         if (!$recipients) { error_log("e-RMS email: no eligible recipient; risk=$riskId event=$event"); return; }
         $escape = static fn($v) => htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $url = rtrim($config['base_url'], '/') . '/modules/ProjectDetails.php?id=' . $riskId;
+        $targetPage = $event === 'correction' ? 'EditRisk.php': 'ProjectDetails.php';
+        $linkLabel = $event === 'correction' ? 'Baiki Risiko': 'Lihat Risiko';        
+        $url = rtrim($config['base_url'], '/')
+            . '/modules/'
+            . $targetPage
+            . '?id='
+            . $riskId;
         $body = '<h2>'.$escape($subject).'</h2><p>Assalamualaikum dan Salam Sejahtera,</p><p>Notifikasi ujian e-RMS.</p><table>';
         $fields = ['No. Risiko'=>'risk_number','Peristiwa'=>'peristiwa','PTJ'=>'ptj_name','Tahap Risiko'=>'risk_level','Status'=>'risk_status'];
         $plain = $subject."\n";
@@ -65,12 +81,47 @@ function send_risk_email_notifications(mysqli $conn, int $riskId, string $event)
             $body .= '<tr><th align="left">'.$escape($label).'</th><td>'.$escape($risk[$key] ?? '-').'</td></tr>';
             $plain .= $label.': '.($risk[$key] ?? '-')."\n";
         }
-        $body .= '</table><p><a href="'.$escape($url).'">Lihat Risiko</a></p><p>Bilangan penerima yang layak: '.count($recipients).'</p><hr><small>Emel ini dijana secara automatik. Sila jangan balas emel ini.</small>';
-        $altBody = $plain.$url."\nBilangan penerima yang layak: ".count($recipients);
-        $attempt = 0;
-        foreach ($recipients as $email) {
-            if ($attempt > 0) { sleep(10); }
-            ++$attempt;
+        $body .= '</table>';
+
+        if (in_array($event, ['correction', 'rejected'], true) && trim($remarks) !== '') {
+            $remarksLabel = $event === 'rejected' ? 'Sebab Penolakan': 'Catatan Semakan';
+            $body .=
+                '<h3>' . $escape($remarksLabel) . '</h3>'
+                . '<div style="white-space:pre-wrap;'
+                . 'overflow-wrap:anywhere;'
+                . 'border:1px solid #ddd;'
+                . 'padding:12px;">'
+                . $escape($remarks)
+                . '</div>';
+            $plain .= "\n" . $remarksLabel . ":\n". $remarks . "\n\n";
+        }
+
+        $body .=
+            '<p><a href="' . $escape($url) . '">'
+            . $escape($linkLabel)
+            . '</a></p>'
+            . '<hr><small>'
+            . 'Emel ini dijana secara automatik. '
+            . 'Sila jangan balas emel ini.'
+            . '</small>';
+
+            $altBody = $plain . "\n" . $linkLabel . ': ' . $url;
+            $recipientCount = count($recipients);
+            $smtpTimeout = max(1, min(15, (int)($config['timeout'] ?? 10)));
+            $sendInterval = 10;
+            $executionAllowance = max(30, min(180, 15 + ($recipientCount * ($smtpTimeout + 10))
+                                                                        + (max(0, $recipientCount - 1) * $sendInterval)));
+            
+            set_time_limit($executionAllowance);
+            
+            $attempt = 0;
+            
+            foreach ($recipients as $email) {
+                if ($attempt > 0) {
+                    sleep($sendInterval);
+                }
+            
+                ++$attempt;
             $mail = null;
             try {
                 $mail = new PHPMailer(true);
@@ -81,7 +132,7 @@ function send_risk_email_notifications(mysqli $conn, int $riskId, string $event)
                 $mail->Username = $config['username'];
                 $mail->Password = $config['password'];
                 $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
-                $mail->Timeout = (int)($config['timeout'] ?? 10);
+                $mail->Timeout = $smtpTimeout;
                 $mail->CharSet = 'UTF-8';
                 $mail->setFrom($config['from_email'], $config['from_name']);
                 $mail->isHTML(true);
@@ -112,6 +163,24 @@ function send_risk_email_notifications(mysqli $conn, int $riskId, string $event)
         }
     } catch (Throwable $e) {
         // Avoid logging SMTP credentials, recipient addresses or message contents.
-        error_log('e-RMS email delivery failed; risk='.$riskId.' event='.$event.' type='.get_class($e));
+        $safeMessages = [
+            'Unknown email event',
+            'Only Mailtrap Sandbox test mode is permitted',
+            'SMTP credentials missing',
+            'Risk not found'
+        ];
+    
+        $reason = in_array($e->getMessage(), $safeMessages, true)
+            ? $e->getMessage()
+            : 'Unexpected exception';
+    
+        error_log(
+            'e-RMS email delivery failed; risk=' . $riskId
+            . ' event=' . $event
+            . ' type=' . get_class($e)
+            . ' reason=' . $reason
+            . ' file=' . basename($e->getFile())
+            . ' line=' . $e->getLine()
+        );
     }
 }

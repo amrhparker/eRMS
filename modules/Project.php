@@ -24,8 +24,22 @@ $result = $conn->query("
         r.risk_index,
         r.risk_level,
         r.risk_status,
+        r.workflow_stage,
         r.update_date,
-        r.registration_date
+        r.registration_date,
+        CASE
+            WHEN r.risk_status = 'Baiki Semula'
+                AND r.workflow_stage = 'program_director'
+            THEN (
+                SELECT ru.remarks
+                FROM risk_update ru
+                WHERE ru.risk_id = r.risk_id
+                AND ru.new_status = 'Baiki Semula'
+                ORDER BY ru.update_id DESC
+                LIMIT 1
+            )
+            ELSE NULL
+        END AS latest_correction_remarks
     FROM risk_register r
     LEFT JOIN risk_owner o
         ON r.risk_owner_id = o.owner_id
@@ -166,7 +180,32 @@ $statusOptions = array_values(array_filter(
         >
             <td><?php echo displayOrDash($row['risk_number']); ?></td>
             <td class="risk-desc" onclick="this.classList.toggle('expanded')" style="cursor: pointer;" title="Klik untuk lihat penuh">
-                <strong>Peristiwa:</strong> <?php echo nl2br(displayOrDash($row['peristiwa'])); ?><br>
+                <strong>Peristiwa:</strong>
+                <?php echo nl2br(displayOrDash($row['peristiwa'])); ?>
+                <br>
+            
+                <?php if ( is_pending_program_correction($row) && !empty($row['latest_correction_remarks'])): ?>
+                    <?php
+                    $correctionPreview = trim(
+                        $row['latest_correction_remarks']
+                    );
+            
+                    if (mb_strlen($correctionPreview, 'UTF-8') > 150) {
+                        $correctionPreview = mb_substr(
+                            $correctionPreview,
+                            0,
+                            150,
+                            'UTF-8'
+                        ) . '...';
+                    }
+                    ?>
+            
+                    <div class="small text-danger mt-2">
+                        <strong>Catatan Baiki Semula:</strong>
+                        <?php echo displayOrDash($correctionPreview); ?>
+                    </div>
+            
+                <?php endif; ?>
             </td>
             <td class="owner-name" title="<?php echo displayOrDash($row['owner_name']); ?>">
                 <?php echo displayOrDash($row['owner_name']); ?>
@@ -356,7 +395,13 @@ function applyUrlFilters() {
     if (['1', '2', '3'].includes(quarter)) {
         document.getElementById('filterQuarter').value = quarter;
     }
+    
+    const status = params.get('status') || '';
+    const statusSelect = document.getElementById('filterStatus');
 
+    if ( status && Array.from(statusSelect.options).some(option => option.value === status)) {
+        statusSelect.value = status;
+    }
     activeOnly = params.get('active') === '1';
 }
 

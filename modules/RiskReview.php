@@ -11,31 +11,98 @@ if (!can_review_risks()) {
 }
 $ptjId = (int)($_SESSION['ptj_id'] ?? 0);
 $ownerId = (int)($_SESSION['owner_id'] ?? 0);
-$base = "SELECT r.*, o.owner_name FROM risk_register r LEFT JOIN risk_owner o ON o.owner_id = r.risk_owner_id WHERE ";
+$selectedPtj = 0;
+$ptjOptions = [];
+
+if (is_project_coordinator()) {
+    $ptjResult = $conn->query(
+        "SELECT ptj_id, ptj_name
+         FROM ptj
+         ORDER BY ptj_name ASC"
+    );
+
+    $ptjOptions = $ptjResult->fetch_all(MYSQLI_ASSOC);
+
+    $requestedPtj = filter_input(
+        INPUT_GET,
+        'ptj_id',
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 1]]
+    );
+
+    $validPtjIds = array_map(
+        'intval',
+        array_column($ptjOptions, 'ptj_id')
+    );
+
+    if (
+        $requestedPtj !== false
+        && $requestedPtj !== null
+        && in_array($requestedPtj, $validPtjIds, true)
+    ) {
+        $selectedPtj = $requestedPtj;
+    }
+}
+
+$base = "SELECT r.*, o.owner_name, p.ptj_name FROM risk_register r
+         LEFT JOIN risk_owner o ON o.owner_id = r.risk_owner_id
+         LEFT JOIN ptj p ON p.ptj_id = r.ptj_id WHERE ";
+
 $order = " ORDER BY r.registration_date DESC, r.risk_id DESC";
 if (is_risk_owner()) {
     $heading = 'Semakan Pemilik Risiko';
     $actions = ['Diterima', 'Baiki Semula', 'Ditolak'];
     $visibility = risk_visibility_sql('r');
+
     $stmt = $conn->prepare(
         $base
         . $visibility
         . " AND r.risk_status = 'Perancangan Tindakan'"
+        . " AND r.workflow_stage = 'risk_owner'"
         . $order
     );
 } elseif (is_ptj_coordinator()) {
-    $heading = 'Risiko Untuk Dibaiki Semula';
-    $actions = [];
-    $stmt = $conn->prepare($base . "r.ptj_id = ? AND r.risk_status = 'Baiki Semula'" . $order);
-    $stmt->bind_param('i', $ptjId);
+    $heading = 'Semakan Penyelaras PTJ';
+    $actions = [
+        'Perancangan Tindakan',
+        'Baiki Semula'
+    ];
+    $visibility = risk_visibility_sql('r');
+    $stmt = $conn->prepare(
+        $base
+        . $visibility
+        . " AND r.risk_status = 'Perancangan Tindakan'"
+        . " AND r.workflow_stage = 'ptj_coordinator'"
+        . $order
+    );
 } elseif (is_project_coordinator()) {
     $heading = 'Semakan Koordinator Projek';
-    $actions = ['Menunggu Pengesahan Pengarah'];
-    $stmt = $conn->prepare($base . "r.risk_status = 'Diterima'" . $order);
+    $actions = ['Menunggu Pengesahan Pengarah', 'Baiki Semula'];
+    $sql = $base
+        . "r.risk_status = 'Diterima'"
+        . " AND r.workflow_stage = 'project_coordinator'";
+
+    if ($selectedPtj > 0) {
+        $sql .= " AND r.ptj_id = ?";
+    }
+
+    $sql .= $order;
+    $stmt = $conn->prepare($sql);
+
+    if ($selectedPtj > 0) {
+        $stmt->bind_param('i', $selectedPtj);
+    }
+
 } else {
     $heading = 'Pengesahan Pengarah Pusat Risiko';
     $actions = ['Disahkan'];
-    $stmt = $conn->prepare($base . "r.risk_status = 'Menunggu Pengesahan Pengarah'" . $order);
+
+    $stmt = $conn->prepare(
+        $base
+        . "r.risk_status = 'Menunggu Pengesahan Pengarah'"
+        . " AND r.workflow_stage = 'pengarah_pusat_risiko'"
+        . $order
+    );
 }
 $stmt->execute();
 $risks = array_values(
@@ -80,9 +147,49 @@ unset($_SESSION['flash']);
     </div>
 <?php endif; ?>
 
+<?php if (is_project_coordinator()): ?>
+    <form method="GET" action="RiskReview.php" class="card card-body mb-3">
+        <div class="row g-3 align-items-end">
+            <div class="col-md-6">
+                <label for="ptj-filter" class="form-label">
+                    Tapis Mengikut PTJ
+                </label>
+                <select name="ptj_id" id="ptj-filter" class="form-select">
+                    <option value="0">Semua PTJ</option>
+                    <?php foreach ($ptjOptions as $ptj): ?>
+                        <option
+                            value="<?= (int)$ptj['ptj_id'] ?>"
+                            <?= $selectedPtj === (int)$ptj['ptj_id']
+                                ? 'selected'
+                                : '' ?>>
+                            <?= htmlspecialchars($ptj['ptj_name']) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="col-md-auto">
+                <button type="submit" class="btn btn-primary">
+                    Tapis
+                </button>
+                <a href="RiskReview.php"
+                   class="btn btn-outline-secondary">
+                    Tetapkan Semula
+                </a>
+            </div>
+        </div>
+    </form>
+    <div class="text-muted small mb-3">
+        <?= count($risks) ?> risiko untuk disemak
+    </div>
+<?php endif; ?>
+
 <?php if (empty($risks)): ?>
     <div class="alert alert-info">
-        Tiada risiko untuk disemak pada masa ini.
+        <?php if (is_project_coordinator() && $selectedPtj > 0): ?>
+            Tiada risiko untuk disemak bagi PTJ yang dipilih.
+        <?php else: ?>
+            Tiada risiko untuk disemak pada masa ini.
+        <?php endif; ?>
     </div>
 <?php else: ?>
     <div class="table-responsive">
@@ -91,6 +198,9 @@ unset($_SESSION['flash']);
                 <tr>
                     <th>#</th>
                     <th>Tahun</th>
+                    <?php if (is_project_coordinator()): ?>
+                        <th>PTJ</th>
+                    <?php endif; ?>
                     <th>Peristiwa</th>
                     <th>Level</th>
                     <th>Impak Maksimum</th>
@@ -103,8 +213,13 @@ unset($_SESSION['flash']);
                 <tr>
                     <td><?= (int)$r['risk_id'] ?></td>
                     <td><?= htmlspecialchars((string)($r['year'] ?? '-')) ?></td>
+                    
+                    <?php if (is_project_coordinator()): ?>
+                        <td><?= htmlspecialchars((string)($r['ptj_name'] ?? '-')) ?></td>
+                    <?php endif; ?>
+                    
                     <td style="max-width: 400px;">
-                        <?= htmlspecialchars(mb_strimwidth((string)($r['peristiwa'] ?? '-'), 0, 180, '...')) ?>
+                    <?= htmlspecialchars(mb_strimwidth((string)($r['peristiwa'] ?? '-'), 0, 180, '...')) ?>
                     </td>
                     <td>
                         <span class="badge level-badge level-<?= risk_level_badge($r['risk_level']) ?>">
@@ -115,23 +230,17 @@ unset($_SESSION['flash']);
                     <td><?= htmlspecialchars((string)($r['registration_date'] ?? '-')) ?></td>
                     <td class="text-end">
                         <a class="btn btn-sm btn-outline-secondary" href="ProjectDetails.php?id=<?= (int)$r['risk_id'] ?>">Lihat</a>
-                        <?php if (is_ptj_coordinator()): ?>
-                            <a href="EditRisk.php?id=<?= (int)$r['risk_id'] ?>" class="btn btn-sm btn-outline-primary">
-                                Baiki
-                            </a>
-                        <?php else: ?>
-                            <button class="btn btn-sm btn-outline-primary"
-                                    data-bs-toggle="modal"
-                                    data-bs-target="#reviewModal"
-                                    data-feedback="<?= htmlspecialchars($r['review_feedback'] ?? '', ENT_QUOTES, 'UTF-8') ?>"
-                                    data-risk-id="<?= (int)$r['risk_id'] ?>"
-                                    data-risk-number="<?= htmlspecialchars((string)($r['risk_number'] ?? '-')) ?>"
-                                    data-peristiwa="<?= htmlspecialchars(($r['peristiwa'] ?? '') !== '' ? $r['peristiwa'] : '-') ?>"
-                                    data-root-cause="<?= htmlspecialchars(($r['root_cause'] ?? '') !== '' ? $r['root_cause'] : '-') ?>"
-                                    data-impact-description="<?= htmlspecialchars(($r['impact_description'] ?? '') !== '' ? $r['impact_description'] : '-') ?>">
-                                Semak
-                            </button>
-                        <?php endif; ?>
+                        <button class="btn btn-sm btn-outline-primary"
+                                data-bs-toggle="modal"
+                                data-bs-target="#reviewModal"
+                                data-feedback="<?= htmlspecialchars($r['review_feedback'] ?? '', ENT_QUOTES, 'UTF-8') ?>"
+                                data-risk-id="<?= (int)$r['risk_id'] ?>"
+                                data-risk-number="<?= htmlspecialchars((string)($r['risk_number'] ?? '-')) ?>"
+                                data-peristiwa="<?= htmlspecialchars(($r['peristiwa'] ?? '') !== '' ? $r['peristiwa'] : '-') ?>"
+                                data-root-cause="<?= htmlspecialchars(($r['root_cause'] ?? '') !== '' ? $r['root_cause'] : '-') ?>"
+                                data-impact-description="<?= htmlspecialchars(($r['impact_description'] ?? '') !== '' ? $r['impact_description'] : '-') ?>">
+                            Semak
+                        </button>
                     </td>
                 </tr>
             <?php endforeach; ?>
@@ -182,7 +291,17 @@ unset($_SESSION['flash']);
                         </label>
                         <textarea name="remarks" id="modal-remarks" class="form-control" rows="3"></textarea>
                         <div class="form-text">
-                            Catatan diperlukan untuk pembetulan, penolakan dan penghantaran kepada Pengarah.
+                            <?php if (is_ptj_coordinator()): ?>
+                                Catatan diperlukan apabila risiko dikembalikan
+                                kepada Pengarah Program untuk pembetulan.
+                            <?php elseif (is_project_coordinator()): ?>
+                                Maklum balas diperlukan apabila risiko dihantar
+                                kepada Pengarah atau dikembalikan kepada
+                                Pengarah Program untuk pembetulan.
+                            <?php else: ?>
+                                Catatan diperlukan untuk pembetulan,
+                                penolakan dan penghantaran kepada Pengarah.
+                            <?php endif; ?>
                         </div>
                     </div>
                 </div>

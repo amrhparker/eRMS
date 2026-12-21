@@ -3,6 +3,7 @@
 ob_start();
 
 require_once '../config/database.php';
+require_once __DIR__ . '/../includes/audit_helpers.php';
 include '../includes/header.php';
 
 if (($_SESSION['role'] ?? '') !== 'admin') {
@@ -92,8 +93,7 @@ $deletions = $conn->query("
                             <td><?php echo displayOrDash($t['new_status']); ?></td>
                             <td style="max-width: 320px;"><?php echo displayOrDash($t['remarks']); ?></td>
                             <td><?php echo displayOrDash($t['updated_by_name'] ?? ('#' . $t['updated_by'])); ?></td>
-                            <td><?php echo $t['update_date'] ? date('d/m/Y', strtotime($t['update_date'])) : '-'; ?></td>
-                        </tr>
+                            <td><?php echo format_audit_timestamp($t['update_date'], $t['update_id']); ?></td>                        </tr>
                     <?php endforeach; ?>
                     </tbody>
                 </table>

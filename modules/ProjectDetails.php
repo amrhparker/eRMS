@@ -1,5 +1,6 @@
 <?php
 require_once '../config/database.php';
+require_once __DIR__ . '/../includes/audit_helpers.php';
 include '../includes/header.php';
 
 function displayOrDash($value) {
@@ -285,8 +286,7 @@ $tarikhKemaskini = $row['update_date'] ? date('d/m/Y', strtotime($row['update_da
             <tbody>
             <?php foreach ($history as $h): ?>
                 <tr>
-                    <td><?php echo $h['update_date'] ? date('d/m/Y', strtotime($h['update_date'])) : '-'; ?></td>
-                    <td>
+                    <td><?php echo format_audit_timestamp($h['update_date'], $h['update_id']); ?></td>                    <td>
                         <span class="text-muted small">
                             <?php echo displayOrDash($h['old_status']); ?>
                         </span>

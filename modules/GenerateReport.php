@@ -1,5 +1,6 @@
 <?php
 require_once '../config/database.php';
+require_once __DIR__ . '/../includes/audit_helpers.php';
 include '../includes/header.php';
 
 function displayOrDash($value) {
@@ -69,8 +70,7 @@ $additionalControls = $controlStmt
 
 $controlStmt->close();
 
-$histStmt = $conn->prepare("SELECT ru.update_date, ru.old_status, ru.new_status, ru.remarks, u.display_name AS actor FROM risk_update ru LEFT JOIN `user` u ON u.user_id = ru.updated_by WHERE ru.risk_id = ? ORDER BY ru.update_id ASC");
-$histStmt->bind_param('i', $risk_id);
+$histStmt = $conn->prepare("SELECT ru.update_id, ru.update_date, ru.old_status, ru.new_status, ru.remarks, u.display_name AS actor FROM risk_update ru LEFT JOIN `user` u ON u.user_id = ru.updated_by WHERE ru.risk_id = ? ORDER BY ru.update_id ASC");$histStmt->bind_param('i', $risk_id);
 $histStmt->execute();
 $history = $histStmt->get_result()->fetch_all(MYSQLI_ASSOC);
 $histStmt->close();
@@ -223,7 +223,17 @@ $tarikhCetak = date('d/m/Y H:i');
         <tbody>
         <?php if (!$history): ?><tr><td colspan="5">Tiada transisi direkodkan.</td></tr><?php endif; ?>
         <?php foreach ($history as $h): ?>
-            <tr><?php foreach (['update_date','old_status','new_status','remarks','actor'] as $field): ?><td><?php echo nl2br(displayOrDash($h[$field])); ?></td><?php endforeach; ?></tr>
+            <tr>
+                <?php foreach (['update_date', 'old_status', 'new_status', 'remarks', 'actor'] as $field): ?>
+                    <td>
+                        <?php
+                        echo $field === 'update_date'
+                            ? format_audit_timestamp($h['update_date'], $h['update_id'])
+                            : nl2br(displayOrDash($h[$field]));
+                        ?>
+                    </td>
+                <?php endforeach; ?>
+            </tr>
         <?php endforeach; ?>
         </tbody>
     </table>

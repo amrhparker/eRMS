@@ -66,36 +66,66 @@ try {
         flash('danger', $denial);
         redirect('/modules/RiskReview.php');
     }
+    $oldStage = $risk['workflow_stage'] ?? null;
+    $newStage = next_workflow_stage(
+        $risk,
+        $newStatus
+    );
     // 1) Update risk_register
     $upd = $conn->prepare("
-        UPDATE risk_register
-        SET risk_status = ?, update_date = CURDATE()
-        WHERE risk_id = ?
-          AND risk_status = ?
+    UPDATE risk_register
+    SET risk_status = ?,
+        workflow_stage = ?,
+        update_date = CURDATE()
+    WHERE risk_id = ?
+    AND risk_status = ?
+    AND workflow_stage <=> ?
     ");
-    $upd->bind_param('sis', $newStatus, $riskId, $risk['risk_status']);
+
+    $upd->bind_param(
+    'ssiss',
+    $newStatus,
+    $newStage,
+    $riskId,
+    $risk['risk_status'],
+    $oldStage
+    );
+
     if (!$upd->execute()) {
-        throw new Exception($upd->error);
+    throw new Exception($upd->error);
     }
-    
+
     if ($upd->affected_rows !== 1) {
-        throw new Exception(
-            'Status risiko telah berubah. Sila muat semula halaman.'
-        );
+    throw new Exception(
+        'Status atau peringkat aliran kerja risiko telah berubah. Sila muat semula halaman.'
+    );
     }
-    
+
     $upd->close();
 
+    // Record coordinator forwarding clearly,
+    // even when the risk status remains unchanged.
+    $auditRemarks = $remarks;
+    
+    if ($oldStage === 'ptj_coordinator' && $newStage === 'risk_owner') {
+        $auditRemarks =
+            'Risiko dihantar oleh Penyelaras PTJ kepada Pemilik Risiko.';
+    
+        if ($remarks !== '') {
+            $auditRemarks .= "\n\nCatatan: " . $remarks;
+        }
+    }
+    
     // 2) Audit row
     $log = $conn->prepare("
         INSERT INTO risk_update
             (risk_id, update_date, remarks, updated_by, old_status, new_status)
-        VALUES (?, CURDATE(), ?, ?, ?, ?)
+        VALUES (?, CURRENT_TIMESTAMP, ?, ?, ?, ?)
     ");
     $log->bind_param(
         'isiss',
         $riskId,
-        $remarks,
+        $auditRemarks,
         $_SESSION['user_id'],
         $risk['risk_status'],
         $newStatus
@@ -106,26 +136,72 @@ try {
     
     $updateId = (int)$conn->insert_id;
     $log->close();
-    if ($newStatus === 'Ditolak') {
-        create_rejection_notifications($conn, $risk, $updateId, $remarks);
+
+    $notificationEvent = null;
+
+    if ($oldStage === 'ptj_coordinator' && $newStage === 'risk_owner') {
+        $notificationEvent = 'ptj_forwarded';
+
+    } elseif ($newStatus === 'Baiki Semula') {
+        $notificationEvent = 'correction';
+
+    } elseif ($newStatus === 'Diterima') {
+        $notificationEvent = 'accepted';
+
+    } elseif ($newStatus === 'Ditolak') {
+        $notificationEvent = 'rejected';
+
+    } elseif ($newStatus === 'Menunggu Pengesahan Pengarah') {
+        $notificationEvent = 'forwarded';
+
+    } elseif ($newStatus === 'Disahkan') {
+        $notificationEvent = 'verified';
+    }
+
+    if ($notificationEvent !== null) {
+        create_risk_notifications(
+            $conn,
+            (int)$riskId,
+            $notificationEvent,
+            $updateId,
+            $remarks
+        );
     }
 
     if (!$conn->commit()) {
         throw new Exception($conn->error);
     }
-    $emailEvent = match ($newStatus) {
-        'Diterima' => 'accepted',
-        'Baiki Semula' => 'correction',
-        'Ditolak' => 'rejected',
-        'Menunggu Pengesahan Pengarah' => 'forwarded',
-        'Disahkan' => 'verified',
-        'Perancangan Tindakan' => 'resubmitted',
-        default => null,
-    };
-    if ($emailEvent !== null) {
-        send_risk_email_notifications($conn, $riskId, $emailEvent);
+    
+    if ($notificationEvent !== null) {
+        send_risk_email_notifications(
+            $conn,
+            (int)$riskId,
+            $notificationEvent,
+            $remarks
+        );
     }
-    flash('success', "Status risiko #$riskId telah dikemas kini ke '$newStatus'.");
+
+
+    if ($oldStage === 'ptj_coordinator' && $newStage === 'risk_owner') {
+        flash(
+            'success',
+            "Risiko #$riskId berjaya dihantar kepada Pemilik Risiko."
+        );
+    
+    } elseif ($newStatus === 'Baiki Semula') {
+    
+        flash(
+            'success',
+            "Risiko #$riskId berjaya dikembalikan kepada Pengarah Program untuk pembetulan."
+        );
+    
+    } else {
+    
+        flash(
+            'success',
+            "Status risiko #$riskId telah dikemas kini ke '$newStatus'."
+        );
+    }
 } catch (Throwable $e) {
     $conn->rollback();
     error_log('Risk transition failed: ' . $e->getMessage());

@@ -1,6 +1,7 @@
 <?php
 require_once '../config/database.php';
 require_once __DIR__ . '/../includes/email_notifications.php';
+require_once __DIR__ . '/../includes/notifications.php';
 include '../includes/header.php';
 
 // Only Program Directors can register risks.
@@ -56,9 +57,42 @@ function primaryOwner(mysqli $conn, int $ptjId): ?int {
         ? (int)$rows[0]['owner_id']
         : null;
 }
+
+function activePtjCoordinatorCount(mysqli $conn, int $ptjId): int
+{
+    $stmt = $conn->prepare("
+        SELECT COUNT(DISTINCT u.user_id) AS total
+        FROM user u
+        WHERE u.role = 'ptj_coordinator'
+          AND u.status = 'active'
+          AND u.deleted_at IS NULL
+          AND (
+              u.ptj_id = ?
+              OR EXISTS (
+                  SELECT 1
+                  FROM user_ptj up
+                  WHERE up.user_id = u.user_id
+                    AND up.ptj_id = ?
+              )
+          )
+    ");
+
+    $stmt->bind_param('ii', $ptjId, $ptjId);
+    $stmt->execute();
+
+    $count = (int)$stmt->get_result()->fetch_assoc()['total'];
+
+    $stmt->close();
+
+    return $count;
+}
+
 $assignedOwner = $activePtjId > 0 ? primaryOwner($conn, $activePtjId) : null;
 $assignmentError = 'PTJ anda tidak mempunyai Pemilik Risiko utama dengan akaun aktif. Sila hubungi pentadbir.';
+$coordinatorCount = $activePtjId > 0 ? activePtjCoordinatorCount($conn, $activePtjId)
+    : 0;
 
+$coordinatorAssignmentError = 'PTJ anda mesti mempunyai tepat seorang Penyelaras PTJ dengan akaun aktif. Sila hubungi pentadbir.';
 $errors = [];
 $success = false;
 $newId = null;
@@ -154,6 +188,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
 
         if ($assignedOwner === null) $errors[] = $assignmentError;
+        if ($coordinatorCount !== 1) {
+            $errors[] = $coordinatorAssignmentError;
+        }
         if ($form['peristiwa'] === '') {
             $errors[] = 'Peristiwa wajib diisi.';
         }
@@ -208,6 +245,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $createdBy = $_SESSION['user_id'] ?? null;
         $today = date('Y-m-d');
         $newStatus = 'Perancangan Tindakan';
+        $workflowStage = 'ptj_coordinator';
 
         $conn->begin_transaction();
         try {
@@ -241,9 +279,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     financial_impact, operational_impact, objective_impact,
                     max_impact, risk_index,
                     risk_level, existing_controls, risk_status,
+                    workflow_stage,
                     registration_date, update_date,
                     risk_owner_id, created_by, ptj_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ");
 
             $year = (int)date('Y');
@@ -259,9 +298,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $ptjId = $activePtjId;
             $ownerId = primaryOwner($conn, $activePtjId);
             if ($ownerId === null) throw new Exception($assignmentError);
+            if (activePtjCoordinatorCount($conn, $ptjId) !== 1) {
+                throw new Exception($coordinatorAssignmentError);
+            }
             $regDate = $form['registration_date'];
             $stmt->bind_param(
-                'sisssiiiiiiiisssssiii',
+                'sisssiiiiiiiissssssiii',
                 $riskNumberValue,
                 $year,
                 $form['peristiwa'],
@@ -278,8 +320,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $riskLevel,
                 $existingControls,
                 $newStatus,
-
-
+                $workflowStage,
                 $regDate,
                 $today,
                 $ownerId,
@@ -329,6 +370,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $controlStmt->close();
             }
             
+            create_risk_notifications(
+                $conn,
+                (int)$newId,
+                'registered'
+            );
+            
             // Commit all changes
             if (!$conn->commit()) {
                 throw new Exception($conn->error);
@@ -336,9 +383,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             
             $success = true;
 
-            // Registration email routing will be updated
-            // with the revised PTJ and project workflows.
-            // send_risk_email_notifications($conn, (int)$newId, 'registered');
+            send_risk_email_notifications(
+                $conn,
+                (int)$newId,
+                'registered'
+            );
 
         } catch (Throwable $e) {
             $conn->rollback();

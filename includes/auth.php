@@ -35,6 +35,15 @@ function is_program_director(): bool
     return (($_SESSION['role'] ?? '') === 'program_director');
 }
 
+function can_access_notifications(): bool
+{
+    return is_program_director()
+        || is_ptj_coordinator()
+        || is_risk_owner()
+        || is_project_coordinator()
+        || is_pengarah_pusat_risiko();
+}
+
 // Check whether the current Program Director registered the risk.
 function is_own_registered_risk(array $row): bool
 {
@@ -179,6 +188,24 @@ function is_pending_owner_status(?string $status): bool
     return $status === 'Perancangan Tindakan';
 }
 
+function is_pending_ptj_review(array $row): bool
+{
+    return ($row['risk_status'] ?? '') === 'Perancangan Tindakan'
+        && ($row['workflow_stage'] ?? '') === 'ptj_coordinator';
+}
+
+function is_pending_owner_review(array $row): bool
+{
+    return ($row['risk_status'] ?? '') === 'Perancangan Tindakan'
+        && ($row['workflow_stage'] ?? '') === 'risk_owner';
+}
+
+function is_pending_program_correction(array $row): bool
+{
+    return ($row['risk_status'] ?? '') === 'Baiki Semula'
+        && ($row['workflow_stage'] ?? '') === 'program_director';
+}
+
 function is_terminal_status(?string $status): bool
 {
     return in_array($status, ['Disahkan', 'Ditolak'], true);
@@ -246,17 +273,31 @@ function risk_visibility_sql(string $alias = ''): string
 
 function can_edit_risk(array $row): bool
 {
-    $status = $row['risk_status'] ?? '';
-    if (!is_pending_owner_status($status) && $status !== 'Baiki Semula') {
+    if (!can_view_risk($row)) {
         return false;
     }
+
+    // Preserve existing administrative editing permissions.
     if (is_admin()) {
-        return true;
+        return is_pending_ptj_review($row)
+            || is_pending_owner_review($row)
+            || is_pending_program_correction($row);
     }
-    if (is_ptj_coordinator()) {
-        return user_in_ptj((int)($row['ptj_id'] ?? 0));
+
+    // Only the original Program Director can correct a returned risk.
+    if (is_program_director()) {
+        return is_pending_program_correction($row)
+            && is_own_registered_risk($row);
     }
-    return is_pending_owner_status($status) && is_assigned_risk_owner($row);
+
+    // Risk Owners can edit assigned risks during their assessment stage.
+    if (is_risk_owner()) {
+        return is_pending_owner_review($row)
+            && is_assigned_risk_owner($row);
+    }
+
+    // PTJ Coordinators review risks but do not edit them.
+    return false;
 }
 
 function can_create_risk(): bool
@@ -268,22 +309,98 @@ function can_create_risk(): bool
 function can_transition_to(array $row, string $newStatus): bool
 {
     $current = $row['risk_status'] ?? '';
-    if (is_terminal_status($current)) {
+    $stage = $row['workflow_stage'] ?? '';
+
+    if (!can_view_risk($row) || is_terminal_status($current)) {
         return false;
     }
-    if (is_assigned_risk_owner($row) && is_pending_owner_status($current)) {
-        return in_array($newStatus, ['Diterima', 'Baiki Semula', 'Ditolak'], true);
+
+    // PTJ Coordinator: initial review.
+    if (is_ptj_coordinator()) {
+        return is_pending_ptj_review($row)
+            && user_in_ptj((int)($row['ptj_id'] ?? 0))
+            && in_array(
+                $newStatus,
+                ['Perancangan Tindakan', 'Baiki Semula'],
+                true
+            );
     }
-    if (is_ptj_coordinator() && user_in_ptj((int)($row['ptj_id'] ?? 0))) {
-        return $current === 'Baiki Semula' && $newStatus === 'Perancangan Tindakan';
+
+    // Risk Owner: assessment and decision.
+    if (is_risk_owner()) {
+        return is_pending_owner_review($row)
+            && is_assigned_risk_owner($row)
+            && in_array(
+                $newStatus,
+                ['Diterima', 'Baiki Semula', 'Ditolak'],
+                true
+            );
     }
+
+    // Program Director: correction and resubmission.
+    if (is_program_director()) {
+        return is_pending_program_correction($row)
+            && is_own_registered_risk($row)
+            && $newStatus === 'Perancangan Tindakan';
+    }
+
+    // Project Coordinator: review and decision.
     if (is_project_coordinator()) {
-        return $current === 'Diterima' && $newStatus === 'Menunggu Pengesahan Pengarah';
+        return $current === 'Diterima'
+            && $stage === 'project_coordinator'
+            && in_array(
+                $newStatus,
+                ['Menunggu Pengesahan Pengarah', 'Baiki Semula'],
+                true
+            );
     }
+
+    // Pengarah Pusat Risiko: final confirmation.
     if (is_pengarah_pusat_risiko()) {
-        return $current === 'Menunggu Pengesahan Pengarah' && $newStatus === 'Disahkan';
+        return $current === 'Menunggu Pengesahan Pengarah'
+            && $stage === 'pengarah_pusat_risiko'
+            && $newStatus === 'Disahkan';
     }
+
     return false;
+}
+
+function next_workflow_stage(
+    array $row,
+    string $newStatus
+): ?string
+{
+    if (!can_transition_to($row, $newStatus)) {
+        throw new LogicException(
+            'Peralihan aliran kerja tidak dibenarkan.'
+        );
+    }
+
+    return match ($newStatus) {
+
+        'Perancangan Tindakan' => match (
+            $row['workflow_stage'] ?? ''
+        ) {
+            'ptj_coordinator' => 'risk_owner',
+            'program_director' => 'ptj_coordinator',
+            default => throw new LogicException(
+                'Peringkat aliran kerja tidak sah.'
+            ),
+        },
+
+        'Baiki Semula' => 'program_director',
+
+        'Diterima' => 'project_coordinator',
+
+        'Menunggu Pengesahan Pengarah'
+            => 'pengarah_pusat_risiko',
+
+        'Disahkan', 'Ditolak' => null,
+
+        default => throw new LogicException(
+            'Status risiko tidak sah.'
+        ),
+    };
 }
 
 function transition_requires_remark(string $newStatus): bool
@@ -293,12 +410,20 @@ function transition_requires_remark(string $newStatus): bool
 
 function transition_label(string $newStatus): string
 {
+    if (
+        $newStatus === 'Perancangan Tindakan'
+        && is_ptj_coordinator()
+    ) {
+        return 'Hantar kepada Pemilik Risiko';
+    }
+
     return [
         'Diterima' => 'Terima',
         'Baiki Semula' => 'Minta Baiki Semula',
         'Ditolak' => 'Tolak',
         'Perancangan Tindakan' => 'Hantar Semula',
-        'Menunggu Pengesahan Pengarah' => 'Hantar kepada Pengarah',
+        'Menunggu Pengesahan Pengarah'
+            => 'Hantar kepada Pengarah',
         'Disahkan' => 'Sahkan',
     ][$newStatus] ?? $newStatus;
 }
@@ -322,8 +447,8 @@ function risk_level_badge(?string $level): string {
 // Preserve administrative deletion of pending risks only.
 function can_delete_risk(array $row): bool
 {
-    return is_pending_owner_status($row['risk_status'] ?? null)
-        && (is_admin() || (is_ptj_coordinator() && user_in_ptj((int)($row['ptj_id'] ?? 0))));
+    return is_admin()
+        && is_pending_owner_status($row['risk_status'] ?? null);
 }
 
 function status_badge(string $status): string

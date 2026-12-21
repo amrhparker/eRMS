@@ -27,7 +27,7 @@ if (($current_page === 'RiskRegister.php' && !can_create_risk())
 
 // Notification count is scoped to the authenticated recipient.
 $notificationCount = null;
-if (is_ptj_coordinator() && !empty($_SESSION['user_id'])) {
+if (can_access_notifications() && !empty($_SESSION['user_id'])) {
     require_once __DIR__ . '/../config/database.php';
     require_once __DIR__ . '/notifications.php';
     try { $notificationCount = notification_unread_count($conn, (int)$_SESSION['user_id']); }
@@ -187,8 +187,8 @@ function nav_active(string $page, array $group = []): string
             </button>
             <a class="navbar-brand mb-0 text-white text-decoration-none" href="/dashboard.php">e-RMS</a>
         </div>
-
-        <?php if (is_ptj_coordinator() && $current_page !== 'GenerateReport.php'): ?>
+        
+        <?php if (can_access_notifications() && $current_page !== 'GenerateReport.php'): ?>
         <div class="d-flex justify-content-end px-4 pt-3 no-print">
             <a href="/modules/Notifications.php" class="btn btn-outline-secondary" aria-label="Notifikasi">
                 <i class="bi bi-bell"></i> Notifikasi
