@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . "/../includes/risk_number_helpers.php";
 require_once '../config/database.php';
 require_once __DIR__ . '/../includes/email_notifications.php';
 require_once __DIR__ . '/../includes/notifications.php';
@@ -225,27 +226,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $conn->begin_transaction();
         try {
             lock_risk_owner_ptjs($conn, [$activePtjId]);
-            $conn->query("SELECT last_used FROM risk_number_sequence WHERE id = 1 FOR UPDATE");
-
-            $nextNumber = 1;
-            $checkStmt = $conn->prepare("SELECT 1 FROM risk_register WHERE risk_number = ? LIMIT 1");
-            while (true) {
-                $checkStr = (string)$nextNumber;
-                $checkStmt->bind_param('s', $checkStr);
-                $checkStmt->execute();
-                $checkStmt->store_result();
-                if ($checkStmt->num_rows === 0) break;
-                $nextNumber++;
-                $checkStmt->free_result();
-            }
-            $checkStmt->close();
-
-            $riskNumberValue = (string)$nextNumber;
-
-            $updateSeq = $conn->prepare("UPDATE risk_number_sequence SET last_used = GREATEST(last_used, ?) WHERE id = 1");
-            $updateSeq->bind_param('i', $nextNumber);
-            $updateSeq->execute();
-            $updateSeq->close();
+            $riskNumberValue = allocate_risk_number($conn);
 
             $stmt = $conn->prepare("
                 INSERT INTO risk_register

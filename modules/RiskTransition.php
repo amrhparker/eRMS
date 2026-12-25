@@ -37,6 +37,12 @@ if (!is_string($_POST['new_status'] ?? null) || !is_string($_POST['remarks'] ?? 
     exit('Permintaan tidak sah.');
 }
 
+$workflowVersion = filter_var($_POST['workflow_version'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+if ($workflowVersion === false) {
+    http_response_code(400);
+    exit('Versi aliran kerja tidak sah.');
+}
+
 $riskId    = (int)($_POST['risk_id'] ?? 0);
 $newStatus = trim($_POST['new_status'] ?? '');
 $remarks   = trim($_POST['remarks'] ?? '');
@@ -81,6 +87,16 @@ try {
     if ($denial !== null) {
         $conn->rollback();
         flash('danger', $denial);
+        redirect('/modules/RiskReview.php');
+    }
+    $versionStmt = $conn->prepare("SELECT COALESCE(MAX(update_id), 0) AS latest_id FROM risk_update WHERE risk_id = ?");
+    $versionStmt->bind_param('i', $riskId);
+    $versionStmt->execute();
+    $currentVersion = (int)$versionStmt->get_result()->fetch_assoc()['latest_id'];
+    $versionStmt->close();
+    if ($currentVersion !== $workflowVersion) {
+        $conn->rollback();
+        flash('danger', 'Aliran kerja risiko telah berubah. Sila muat semula halaman.');
         redirect('/modules/RiskReview.php');
     }
     $oldStage = $risk['workflow_stage'] ?? null;

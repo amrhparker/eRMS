@@ -17,7 +17,8 @@ if (PHP_SAPI !== "cli") { http_response_code(403); exit("Forbidden"); }
  * this script converts them to MySQL's YYYY-MM-DD format automatically.
  */
 
-require_once 'config/database.php';
+require_once __DIR__ . '/config/database.php';
+require_once __DIR__ . '/includes/risk_number_helpers.php';
 
 /**
  * Converts a date string like "17-12-25" (DD-MM-YY) into "2025-12-17" (YYYY-MM-DD).
@@ -143,13 +144,6 @@ $errorCount = 0;
 
 // Start from wherever the sequence currently is. If the table is empty,
 // this is 1; if some rows already exist, we continue from there.
-$seqRes = $conn->query("SELECT last_used FROM risk_number_sequence WHERE id = 1");
-if (!$seqRes) {
-    die("Could not read risk_number_sequence. Did you run the migration?\n");
-}
-$seqRow = $seqRes->fetch_assoc();
-$nextNumber = ((int)($seqRow['last_used'] ?? 0)) + 1;
-
 while (($row = fgetcsv($handle, 0, ",", '"', "")) !== false) {
     // Column order per your header:
     // 0:No 1:Tahun 2:Keterangan 3:Pemilik 4:PTJ 5:TarikhDaftar 6:TarikhKemaskini
@@ -216,19 +210,7 @@ while (($row = fgetcsv($handle, 0, ",", '"', "")) !== false) {
         echo "Warning: could not parse update date '{$row[6]}' on row " . ($rowCount + $errorCount + 2) . "\n";
     }
 
-    while (true) {
-        $checkStmt = $conn->prepare("SELECT 1 FROM risk_register WHERE risk_number = ? LIMIT 1");
-        $checkStr = (string)$nextNumber;
-        $checkStmt->bind_param('s', $checkStr);
-        $checkStmt->execute();
-        $checkStmt->store_result();
-        $taken = $checkStmt->num_rows > 0;
-        $checkStmt->close();
-        if (!$taken) break;
-        $nextNumber++;
-    }
-    $riskNumberValue = (string)$nextNumber;
-
+    $riskNumberValue = "";
     $insertStmt->bind_param(
         "sisiiiiiiiisssssii",
         $riskNumberValue, $year, $peristiwa, $likelihood, $p1, $p2, $p3, $p4, $p5, $maxImpact,
@@ -239,6 +221,7 @@ while (($row = fgetcsv($handle, 0, ",", '"', "")) !== false) {
 
     $conn->begin_transaction();
     try {
+        $riskNumberValue = allocate_risk_number($conn);
         // Insert risk information
         if (!$insertStmt->execute()) {
             throw new Exception($insertStmt->error);
@@ -272,13 +255,6 @@ while (($row = fgetcsv($handle, 0, ",", '"', "")) !== false) {
         echo "Row failed: " . $e->getMessage() . "\n";
     }
 }
-
-$updateSeq = $conn->prepare("UPDATE risk_number_sequence SET last_used = ? WHERE id = 1");
-$updateSeq->bind_param('i', $nextNumber);
-if (!$updateSeq->execute()) {
-    echo "Warning: failed to update risk_number_sequence: " . $updateSeq->error . "\n";
-}
-$updateSeq->close();
 
 fclose($handle);
 $insertStmt->close();

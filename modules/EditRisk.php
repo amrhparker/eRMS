@@ -3,6 +3,7 @@ require_once '../config/database.php';
 require_once __DIR__ . '/../includes/email_notifications.php';
 require_once __DIR__ . '/../includes/audit_helpers.php';
 require_once __DIR__ . '/../includes/notifications.php';
+ob_start();
 include '../includes/header.php';
 
 function displayOrDash($value) {
@@ -43,12 +44,14 @@ $lookupStmt->close();
 
 // ── Permission gate ───────────────────────────────────────────
 if (!can_view_risk($existing)) {
+    http_response_code(403);
     echo '<div class="alert alert-danger">Anda tiada akses untuk melihat risiko ini.</div>';
     include '../includes/footer.php';
     exit();
 }
 
 if (!can_edit_risk($existing)) {
+    http_response_code(403);
     echo '<div class="alert alert-warning">Anda tidak boleh mengemas kini risiko ini pada peringkat ini.</div>';
     include '../includes/footer.php';
     exit();

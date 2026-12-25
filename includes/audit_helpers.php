@@ -1,6 +1,6 @@
 <?php
 
-const LEGACY_AUDIT_LAST_UPDATE_ID = 23;
+const LEGACY_AUDIT_LAST_UPDATE_ID = 0;
 
 function format_audit_timestamp($updateDate, $updateId): string
 {

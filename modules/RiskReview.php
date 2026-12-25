@@ -57,7 +57,7 @@ if (is_project_coordinator()) {
     }
 }
 
-$base = "SELECT r.*, o.owner_name, p.ptj_name FROM risk_register r
+$base = "SELECT r.*, o.owner_name, p.ptj_name, (SELECT COALESCE(MAX(ru.update_id), 0) FROM risk_update ru WHERE ru.risk_id = r.risk_id) AS workflow_version FROM risk_register r
          LEFT JOIN risk_owner o ON o.owner_id = r.risk_owner_id
          LEFT JOIN ptj p ON p.ptj_id = r.ptj_id WHERE ";
 
@@ -291,6 +291,7 @@ unset($_SESSION['flash']);
                                 data-bs-toggle="modal"
                                 data-bs-target="#reviewModal"
                                 data-feedback="<?= htmlspecialchars($r['review_feedback'] ?? '', ENT_QUOTES, 'UTF-8') ?>"
+                                data-workflow-version="<?= (int)$r['workflow_version'] ?>"
                                 data-risk-id="<?= (int)$r['risk_id'] ?>"
                                 data-risk-number="<?= htmlspecialchars((string)($r['risk_number'] ?? '-')) ?>"
                                 data-peristiwa="<?= htmlspecialchars(($r['peristiwa'] ?? '') !== '' ? $r['peristiwa'] : '-') ?>"
@@ -311,6 +312,7 @@ unset($_SESSION['flash']);
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
             <form method="POST" action="/modules/RiskTransition.php">
+                <input type="hidden" name="workflow_version" id="modal-workflow-version">
                 <input type="hidden" name="risk_id" id="modal-risk-id">
                 <input type="hidden" name="csrf_token" value="<?= htmlspecialchars(csrf_token()) ?>">
                 <div class="modal-header">
@@ -388,6 +390,7 @@ unset($_SESSION['flash']);
     const reviewModal = document.getElementById('reviewModal');
     reviewModal.addEventListener('show.bs.modal', (event) => {
         const btn = event.relatedTarget;
+        document.getElementById('modal-workflow-version').value = btn.dataset.workflowVersion;
         document.getElementById('modal-risk-id').value     = btn.dataset.riskId;
         document.getElementById('modal-risk-number').textContent = btn.dataset.riskNumber;
         document.getElementById('modal-peristiwa').textContent = btn.dataset.peristiwa;
